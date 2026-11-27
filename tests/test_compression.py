@@ -128,10 +128,12 @@ def test_existing_destination_is_not_overwritten(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('failure', [None, KeyboardInterrupt, OSError])
+@pytest.mark.parametrize('no_compress', [False, True])
 def test_cli_compresses_only_after_streaming_stops(
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         failure: type[BaseException] | None,
+        no_compress: bool,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     stopped = False
     compressed = False
@@ -168,11 +170,17 @@ def test_cli_compresses_only_after_streaming_stops(
     monkeypatch.setattr(cli, 'copy_stream', stream)
     monkeypatch.setattr(cli, 'compress_old_logs', compress)
     output = tmp_path / 'logs'
-    result = CliRunner().invoke(cli.app, [str(output), '--compress-after', '1'], input=b'input')
+    arguments = [str(output), '--compress-after', '1']
+
+    if no_compress:
+        arguments.append('--no-compress')
+
+    result = CliRunner().invoke(cli.app, arguments, input=b'input')
     expected_exit = 0 if failure is None else 130 if failure is KeyboardInterrupt else 1
     assert result.exit_code == expected_exit, result.output
-    assert compressed
-    assert _read_log(output / '2026-11-27.000001.log.zst') == b'input'
+    assert compressed is not no_compress
+    filename = '2026-11-27.000001.log' if no_compress else '2026-11-27.000001.log.zst'
+    assert _read_log(output / filename) == b'input'
 
 
 def test_cli_default_threshold_keeps_ten_newest_files(tmp_path: Path) -> None:
@@ -222,3 +230,19 @@ def test_invalid_threshold_does_not_change_files(tmp_path: Path) -> None:
         compression.compress_old_logs(tmp_path, 0)
 
     assert list(tmp_path.iterdir()) == [original]
+
+
+def test_no_compress_overrides_threshold_and_preserves_echo_and_retention(tmp_path: Path) -> None:
+    output = tmp_path / 'logs'
+    data = b'\x00\xffabcdefghij'
+    result = CliRunner().invoke(
+        cli.app,
+        [str(output), '--max-size', '3B', '--max-files', '3', '--compress-after', '1', '--no-compress', '--echo'],
+        input=data,
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == data
+    files = sorted(output.iterdir())
+    assert len(files) == 3
+    assert all(path.suffix == '.log' for path in files)
+    assert b''.join(path.read_bytes() for path in files) == data[3:]

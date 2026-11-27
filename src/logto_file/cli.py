@@ -80,6 +80,7 @@ def main(
             int,
             typer.Option(min=1, help='Keep this many newest logs uncompressed; compress older logs on exit.'),
         ] = 10,
+        no_compress: Annotated[bool, typer.Option('--no-compress', help='Skip compression on exit.')] = False,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     """Write stdin to dated logs in OUTPUT, rotating daily or at the size limit."""
 
@@ -99,7 +100,7 @@ def main(
         finally:
             try:
                 # copy_stream has closed its file; no compression runs during copying.
-                if output.is_dir():
+                if not no_compress and output.is_dir():
                     compress_old_logs(output, compress_after)
 
             except OSError as error:

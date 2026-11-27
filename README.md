@@ -8,6 +8,7 @@ A CLI that copies piped stdin to rotating files without changing the input bytes
 your-command | uv run logto-file logs
 your-command | uv run logto-file logs --max-size 10MiB --max-files 1000
 your-command | uv run logto-file logs --echo
+your-command | uv run logto-file logs --no-compress
 your-command | uv run logto-file logs --compress-after 10 --max-files 1000
 ```
 
@@ -37,6 +38,10 @@ your-command | uv run logto-file logs --compress-after 10 --max-files 1000
   stdin reaches EOF or Ctrl+C ends streaming. No compression runs while the
   pipe is being consumed. If N is at least `--max-files`, no files qualify.
   Existing compressed logs remain compressed. The value must be positive.
+- `--no-compress` skips exit compression, including on Ctrl+C, even when
+  `--compress-after` is supplied. Rotation, retention, and echo still apply;
+  existing compressed files remain part of retention. Compression is enabled
+  by default.
 - Restarting never appends to or reuses a compressed sequence. Compression
   publishes a complete archive before removing its original; existing
   archive names are preserved. Forced process termination cannot run exit
