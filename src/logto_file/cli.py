@@ -1,3 +1,4 @@
+import os
 import sys
 from io import BufferedIOBase
 from pathlib import Path
@@ -16,13 +17,49 @@ def _parse_size(value: str | int) -> int:
 
     try:
         size = parse_size(str(value))
-    except InvalidSize as error:
+    except (InvalidSize, ValueError, OverflowError) as error:
         raise typer.BadParameter('Expected a size such as 10MB, 10MiB, or a byte count.') from error
 
     if size < 1:
         raise typer.BadParameter('Size must be at least 1 byte.')
 
     return size
+
+
+def _echo_chunk(chunk: bytes) -> None:
+    remaining = memoryview(chunk)
+
+    try:
+        while remaining:
+            written = sys.stdout.buffer.write(remaining)
+
+            if written is None or written <= 0:
+                raise OSError('Unable to echo input to stdout.')
+
+            remaining = remaining[written:]
+
+        # Flush so downstream readers see live data before EOF, even under redirection.
+        sys.stdout.buffer.flush()
+    except OSError:
+        # Windows can report a closed pipe as a plain OSError rather than EPIPE.
+        _silence_failed_stdout()
+        raise
+
+
+def _silence_failed_stdout() -> None:
+
+    try:
+        descriptor = sys.stdout.fileno()
+
+        # Python flushes stdout again at shutdown; redirect the failed descriptor
+        # so that flush cannot replace our error exit with status 120.
+        with open(os.devnull, 'wb') as sink:
+            os.dup2(sink.fileno(), descriptor)
+
+    except OSError, ValueError:
+        # Cleanup is best-effort: streams without a usable descriptor must not
+        # replace the original echo error with a secondary failure.
+        pass
 
 
 @app.command()
@@ -51,23 +88,25 @@ def main(
         stdin = sys.stdin.buffer
         read_input = stdin.read1 if isinstance(stdin, BufferedIOBase) else stdin.read
 
-        def read_chunk(size: int) -> bytes:
-            chunk = read_input(size)
-
-            if echo and chunk:
-                sys.stdout.buffer.write(chunk)
-                # Flush each chunk so downstream readers see live input before EOF.
-                sys.stdout.buffer.flush()
-
-            return chunk
+        stream_failed = False
 
         try:
-            copy_stream(read_chunk, output, max_size, max_files)
+            copy_stream(read_input, output, max_size, max_files, on_chunk=_echo_chunk if echo else None)
+        except BaseException:
+            # Preserve the primary failure even if optional shutdown work also fails.
+            stream_failed = True
+            raise
         finally:
-            # copy_stream closes its file before returning or raising, so zstd
-            # never competes with the live pipe, including during Ctrl+C exit.
-            if output.is_dir():
-                compress_old_logs(output, compress_after)
+            try:
+                # copy_stream has closed its file; no compression runs during copying.
+                if output.is_dir():
+                    compress_old_logs(output, compress_after)
+
+            except OSError as error:
+                if not stream_failed:
+                    raise
+
+                typer.echo(f'Compression error: {error}', err=True)
     except OSError as error:
         typer.echo(f'Error: {error}', err=True)
         raise typer.Exit(code=1) from error

@@ -8,13 +8,13 @@ CHUNK_SIZE = 64 * 1024
 
 
 def _log_files(directory: Path) -> list[tuple[date, int, Path]]:
-    pattern = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log(?:\.zst)?')
+    pattern = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log(?:\.zst)?', re.ASCII)
     files: list[tuple[date, int, Path]] = []
 
     for path in directory.iterdir():
         match = pattern.fullmatch(path.name)
 
-        if match is None or not path.is_file():
+        if match is None or path.is_symlink() or not path.is_file():
             continue
 
         try:
@@ -60,16 +60,32 @@ def _open_file(
 
     path = directory / f'{day.isoformat()}.{index:06d}.log'
 
-    if not any(entry[2] == path for entry in files):
+    existing = any(entry[2] == path for entry in files)
+
+    if not existing:
         files.append((day, index, path))
 
-    # Unbuffered output makes each received chunk visible to readers immediately.
-    stream = path.open('ab', buffering=0)
+    # Exclusive creation refuses occupied names that discovery did not recognize,
+    # including symlinks that would redirect writes outside the log directory.
+    # Unbuffered output makes each received chunk visible immediately.
+    stream = path.open('ab' if existing else 'xb', buffering=0)
 
     try:
         _prune(files, max_files, path)
-    except BaseException:
-        stream.close()
+    except BaseException as error:
+        try:
+            stream.close()
+        except OSError as cleanup_error:
+            error.add_note(f'Closing {path.name} also failed: {cleanup_error}')
+
+        # Retention may fail on Windows when a reader holds an old file open.
+        # Do not leave an empty new sequence behind, or remove an existing log.
+        if not existing:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                error.add_note(f'Removing empty {path.name} also failed: {cleanup_error}')
+
         raise
 
     return stream, size
@@ -81,6 +97,8 @@ def copy_stream(
         max_size: int,
         max_files: int,
         today: Callable[[], date] = date.today,
+        *,
+        on_chunk: Callable[[bytes], None] | None = None,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     """Copy bytes with bounded memory and retain at most max_files files."""
 
@@ -115,6 +133,10 @@ def copy_stream(
 
                 offset += written
                 size += written
+
+            # A secondary output must not discard a chunk already consumed from stdin.
+            if on_chunk is not None:
+                on_chunk(chunk)
 
     finally:
         if stream is not None:

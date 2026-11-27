@@ -142,6 +142,8 @@ def test_cli_compresses_only_after_streaming_stops(
             output: Path,
             max_size: int,
             max_files: int,
+            *,
+            on_chunk: Callable[[bytes], None] | None = None,
         ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
         nonlocal stopped
         output.mkdir()

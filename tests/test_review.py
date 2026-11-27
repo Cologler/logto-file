@@ -1,0 +1,149 @@
+import subprocess
+import sys
+from collections.abc import Buffer
+from datetime import date
+from io import BytesIO, TextIOWrapper
+from pathlib import Path
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from logto_file import cli
+from logto_file.rotation import copy_stream
+
+DAY = date(2026, 11, 27)
+
+
+class FailingWriter(BytesIO):
+    def write(self, data: Buffer, /) -> int:
+        raise OSError('echo failed')
+
+
+class PartialWriter(BytesIO):
+    def write(self, data: Buffer, /) -> int:
+        return super().write(memoryview(data)[:2])
+
+
+def test_echo_failure_does_not_discard_the_chunk_already_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = b'important log data'
+    stdin = TextIOWrapper(BytesIO(data))
+    stdout = TextIOWrapper(FailingWriter())
+
+    with monkeypatch.context() as patches:
+        patches.setattr(sys, 'stdin', stdin)
+        patches.setattr(sys, 'stdout', stdout)
+
+        with pytest.raises(typer.Exit) as failure:
+            cli.main(tmp_path, echo=True)
+
+    assert failure.value.exit_code == 1
+    assert b''.join(path.read_bytes() for path in sorted(tmp_path.glob('*.log'))) == data
+
+
+def test_echo_retries_partial_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = b'complete binary output\x00\xff'
+    stdin = TextIOWrapper(BytesIO(data))
+    writer = PartialWriter()
+    stdout = TextIOWrapper(writer)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(sys, 'stdin', stdin)
+        patches.setattr(sys, 'stdout', stdout)
+        cli.main(tmp_path, echo=True)
+
+    assert writer.getvalue() == data
+
+
+@pytest.mark.parametrize('stream_failure', [OSError, KeyboardInterrupt])
+def test_shutdown_failure_does_not_hide_stream_failure(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        stream_failure: type[BaseException],
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+
+    def stream(*args: object, **kwargs: object) -> None:
+        raise stream_failure('primary stream failure')
+
+    def compress(*args: object, **kwargs: object) -> None:
+        raise OSError('secondary compression failure')
+
+    monkeypatch.setattr(cli, 'copy_stream', stream)
+    monkeypatch.setattr(cli, 'compress_old_logs', compress)
+    result = CliRunner().invoke(cli.app, [str(tmp_path)], input=b'data')
+    assert result.exit_code == (1 if stream_failure is OSError else 130)
+    assert 'secondary compression failure' in result.stderr
+
+    if stream_failure is OSError:
+        assert 'primary stream failure' in result.stderr
+
+
+@pytest.mark.parametrize('size', ['9' * 400 + '.5MB', '9' * 4500])
+def test_overflowing_size_reports_a_usage_error(tmp_path: Path, size: str) -> None:
+    output = tmp_path / 'logs'
+    result = CliRunner().invoke(cli.app, [str(output), '--max-size', size], input=b'data')
+    assert result.exit_code == 2
+    assert not output.exists()
+
+
+def test_noncanonical_sequence_names_are_not_deleted(tmp_path: Path) -> None:
+    unrelated = tmp_path / '2026-11-27.00000\u0661.log'
+    unrelated.write_bytes(b'keep this file')
+    copy_stream(BytesIO(b'new').read1, tmp_path, 1024, 1, lambda: DAY)
+    assert unrelated.read_bytes() == b'keep this file'
+    assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'new'
+
+
+def test_log_symlink_cannot_modify_a_file_outside_output(tmp_path: Path) -> None:
+    outside = tmp_path / 'outside.txt'
+    outside.write_bytes(b'protected')
+    output = tmp_path / 'logs'
+    output.mkdir()
+    alias = output / '2026-11-27.000001.log'
+
+    try:
+        alias.symlink_to(outside)
+    except OSError as error:
+        pytest.skip(f'Symlink creation unavailable: {error}')
+
+    with pytest.raises(FileExistsError):
+        copy_stream(BytesIO(b'new').read1, output, 1024, 1, lambda: DAY)
+
+    assert outside.read_bytes() == b'protected'
+
+
+def test_broken_stdout_preserves_logs_and_exits_without_shutdown_traceback(tmp_path: Path) -> None:
+    data = b'persist before echoing\x00\xff'
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'logto_file', str(tmp_path), '--echo'],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    process.stdout.close()
+    process.stdout = None
+
+    try:
+        _, stderr = process.communicate(input=data, timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+    assert process.returncode == 1, stderr.decode(errors='replace')
+    assert b'Exception ignored' not in stderr
+    assert b'Traceback' not in stderr
+    assert b''.join(path.read_bytes() for path in sorted(tmp_path.glob('*.log'))) == data
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows denies deleting an open file.')
+def test_retention_failure_does_not_leave_a_new_empty_file(tmp_path: Path) -> None:
+    original = tmp_path / '2026-11-27.000001.log'
+    original.write_bytes(b'old')
+
+    with original.open('rb'), pytest.raises(PermissionError):
+        copy_stream(BytesIO(b'new').read1, tmp_path, 3, 1, lambda: DAY)
+
+    assert sorted(tmp_path.iterdir()) == [original]
+    assert original.read_bytes() == b'old'

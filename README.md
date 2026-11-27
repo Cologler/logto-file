@@ -12,8 +12,10 @@ your-command | uv run logto-file logs --compress-after 10 --max-files 1000
 ```
 
 - `OUTPUT` is a directory. It is created automatically if missing.
-- `--echo` also writes each input chunk to stdout immediately, preserving
-  the received bytes. It is disabled by default.
+- `--echo` also writes each input chunk to stdout after that chunk has been
+  logged, preserving the received bytes. Each chunk is flushed immediately.
+  An echo failure stops the program with an error, but does not discard the
+  chunk already read from stdin. Echo is disabled by default.
 - Rotate before writing input from a new local calendar day, or when the current
   file reaches 10 MiB (10,485,760 bytes) by default.
 - Files use names such as `2026-11-27.000001.log`. Sequence numbers increase
@@ -21,7 +23,9 @@ your-command | uv run logto-file logs --compress-after 10 --max-files 1000
   room, otherwise create the next file.
 - Keep at most 1000 files by default, including the current file. Delete the
   oldest matching log files first, ordered by date and sequence. The limit also
-  applies to files from earlier runs and earlier days. Other filenames are ignored.
+  applies to files from earlier runs and earlier days. Only canonical ASCII
+  filenames are managed; symlinks and other filenames are ignored. An
+  occupied new log name is rejected rather than followed or overwritten.
 - `--max-size` accepts humanfriendly sizes such as `10MB`, `10MiB`, `1.5GB`,
   or a plain byte count. Decimal units use powers of 1000 (`10MB` is
   10,000,000 bytes); binary units use powers of 1024 (`10MiB` is 10,485,760
