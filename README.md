@@ -1,60 +1,117 @@
 # logto-file
 
-A CLI that copies piped stdin to rotating files without changing the input bytes.
+A CLI that copies piped stdin to daily- and size-rotated log files without altering input bytes, with bounded file retention and optional Zstandard exit compression.
+
+- **Verbatim binary passthrough**: reads available bytes (`read1`) and writes immediately (`buffering=0`) without encoding or newline translation.
+- **Daily and size rotation**: rotates on a new local calendar day or when the active file reaches `--max-size`.
+- **Bounded retention**: enforces `--max-files` across all managed `.log` and `.log.zst` files from all runs and dates.
+- **Live tee (`--echo`)**: mirrors each chunk to stdout after persisting it to disk.
+- **Deferred compression**: compresses older retained logs into individual `.log.zst` archives after streaming ends.
+
+## Requirements & Installation
+
+Requires **Python 3.14+** (uses the standard library `compression.zstd` module) and [uv](https://docs.astral.sh/uv/).
+
+Run directly from a clone of this repository:
+
+```powershell
+uv sync
+your-command | uv run logto-file logs
+```
+
+Or run the module directly inside the environment:
+
+```powershell
+your-command | python -m logto_file logs
+```
+
+To install `logto-file` as a user-wide CLI tool with uv:
+
+```powershell
+uv tool install .
+```
 
 ## Usage
 
-```powershell
-your-command | uv run logto-file logs
-your-command | uv run logto-file logs --max-size 10MiB --max-files 1000
-your-command | uv run logto-file logs --echo
-your-command | uv run logto-file logs --no-compress
-your-command | uv run logto-file logs --compress-after 10 --max-files 1000
+```text
+logto-file [OPTIONS] OUTPUT
 ```
 
-- `OUTPUT` is a directory. It is created automatically if missing.
-- `--echo` also writes each input chunk to stdout after that chunk has been
-  logged, preserving the received bytes. Each chunk is flushed immediately.
-  An echo failure stops the program with an error, but does not discard the
-  chunk already read from stdin. Echo is disabled by default.
-- Rotate before writing input from a new local calendar day, or when the current
-  file reaches 10 MiB (10,485,760 bytes) by default.
-- Files use names such as `2026-11-27.000001.log`. Sequence numbers increase
-  within each date. On restart, append to the latest file for today if it has
-  room, otherwise create the next file.
-- Keep at most 1000 files by default, including the current file. Delete the
-  oldest matching log files first, ordered by date and sequence. The limit also
-  applies to files from earlier runs and earlier days. Only canonical ASCII
-  filenames are managed; symlinks and other filenames are ignored. An
-  occupied new log name is rejected rather than followed or overwritten.
-- `--max-size` accepts humanfriendly sizes such as `10MB`, `10MiB`, `1.5GB`,
-  or a plain byte count. Decimal units use powers of 1000 (`10MB` is
-  10,000,000 bytes); binary units use powers of 1024 (`10MiB` is 10,485,760
-  bytes). The parsed size must be at least one byte.
-- `--max-files` is a positive integer and includes the current file and
-  compressed `.log.zst` files. Both formats share the same retention order.
-- `--compress-after` keeps the newest N logs uncompressed (default: 10).
-  Older retained `.log` files become individual `.log.zst` files only after
-  stdin reaches EOF or Ctrl+C ends streaming. No compression runs while the
-  pipe is being consumed. If N is at least `--max-files`, no files qualify.
-  Existing compressed logs remain compressed. The value must be positive.
-- `--no-compress` skips exit compression, including on Ctrl+C, even when
-  `--compress-after` is supplied. Rotation, retention, and echo still apply;
-  existing compressed files remain part of retention. Compression is enabled
-  by default.
-- Restarting never appends to or reuses a compressed sequence. Compression
-  publishes a complete archive before removing its original; existing
-  archive names are preserved. Forced process termination cannot run exit
-  compression.
+Examples in PowerShell:
 
-Each input chunk is written immediately. Rotation happens when data arrives;
-an idle pipe does not create empty daily files. Size boundaries can split
-lines or multibyte characters; concatenating retained files in order preserves
-the retained input bytes. Use one writer process per output directory.
+```powershell
+# Write stdin to .\logs with defaults (10MiB max size, 1000 max files, compress after 10)
+your-command | uv run logto-file logs
+
+# Rotate every 10MiB and retain at most 1000 files
+your-command | uv run logto-file logs --max-size 10MiB --max-files 1000
+
+# Mirror stdin bytes to stdout after persisting each chunk to disk
+your-command | uv run logto-file logs --echo
+
+# Keep the newest 10 files uncompressed and compress older ones on exit
+your-command | uv run logto-file logs --compress-after 10 --max-files 1000
+
+# Disable Zstandard compression on exit
+your-command | uv run logto-file logs --no-compress
+```
+
+## Options
+
+| Argument / Option | Default | Description |
+| --- | --- | --- |
+| `OUTPUT` | *(required)* | Output directory, created automatically if missing. Rejected with exit code `2` if it points to an existing file. |
+| `--max-size SIZE` | `10MiB` | Rotate at this byte limit. Accepts `humanfriendly` sizes: plain byte counts (`1000`), decimal units using powers of 1000 (`10MB` = 10,000,000 bytes, `1.5GB`), or binary units using powers of 1024 (`10MiB` = 10,485,760 bytes, `1KiB` = 1,024 bytes). Must be at least 1 byte. |
+| `--max-files INT` | `1000` | Maximum managed log files retained, including the active file and `.log.zst` archives. Must be at least 1. |
+| `--echo` | `off` | Also write each received chunk to stdout (flushed immediately) after writing it to disk. |
+| `--compress-after INT` | `10` | Keep the newest `N` managed logs uncompressed and compress older `.log` files to `.log.zst` after streaming stops. Must be at least 1. |
+| `--no-compress` | `off` | Disable exit compression completely, including on `Ctrl+C` or when `--compress-after` is supplied. |
+
+## Behavior
+
+### File Naming and Restart
+
+- Managed files use canonical ASCII names in the form `YYYY-MM-DD.NNNNNN.log` (or `.log.zst` once compressed), using the local calendar date and 1-based sequence numbers zero-padded to at least 6 digits (expanding naturally past 6 digits when needed).
+- On restart, `logto-file` appends to today's highest-sequence file only if it is an uncompressed `.log` strictly smaller than `--max-size`; otherwise it opens the next sequence number. Existing `.log.zst` sequences are never reopened or reused.
+- Only regular files matching canonical ASCII log names are managed. Unrelated files, invalid calendar dates, non-ASCII digits, and symlinks are ignored. New sequence files are opened with exclusive creation (`xb`) so an occupied unrecognized name (such as a symlink) fails rather than being followed or overwritten.
+
+### Streaming, Rotation, and Echo
+
+- Input bytes are copied verbatim from stdin without text decoding or newline conversion. `logto-file` reads available pipe data (`read1`, up to 64 KiB) and writes immediately with unbuffered file I/O (`buffering=0`).
+- Rotation is lazy and triggers only when bytes arrive—either when the local calendar day changes or when the active file reaches `--max-size`. An empty or idle pipe does not create empty log files, though startup still ensures `OUTPUT` exists and enforces retention on existing managed files.
+- Size boundaries are strict byte limits and may split lines or multibyte UTF-8 characters across files. Concatenating retained files in chronological order (after decompressing `.log.zst` files) reproduces the retained byte stream.
+- With `--echo`, each chunk is persisted to disk before it is written to stdout (retrying partial writes) and flushed immediately. An echo failure exits with code `1` without discarding the chunk already written to disk and without emitting a Python shutdown traceback.
+
+### Retention
+
+- Retention counts all managed `.log` and `.log.zst` files across all runs and dates, deleting the oldest `(date, sequence)` files first while always keeping the currently active file (even if the local system clock moves backward).
+- Pruning runs at startup and whenever a file is opened or rotated. If deleting an old file fails while opening a new file (for example, on Windows when another process holds an old file open), the newly created empty file is closed and removed while existing logs remain untouched.
+
+### Exit Compression
+
+- Compression uses Python 3.14's built-in `compression.zstd` module and never runs while stdin is actively streaming. It runs only after streaming finishes and the active log file is closed (on EOF, `Ctrl+C`, or a stream error). Forced process termination bypasses exit compression.
+- `logto-file` keeps the newest `--compress-after` managed files (counting both `.log` and `.log.zst`) uncompressed and compresses older `.log` files into individual `.log.zst` files. If `--compress-after` is greater than or equal to `--max-files`, no files qualify for compression.
+- Each archive is published atomically: compressed data is written to a temporary file outside the managed log namespace, renamed to `.log.zst` once complete, and only then is the original `.log` removed. Existing `.log.zst` archives are never overwritten or recompressed; if compression fails, the original `.log` is kept intact and the temporary file is cleaned up.
+- `--no-compress` skips exit compression while keeping rotation, retention (including existing `.log.zst` files), and `--echo` active.
+
+## Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Completed normally (stdin reached EOF and exit compression, if enabled, succeeded). |
+| `1` | Runtime I/O error (log write, retention deletion, `--echo` write, or exit compression failure). |
+| `2` | Invalid CLI arguments or options (validated before creating `OUTPUT`). |
+| `130` | Interrupted by `Ctrl+C` (`KeyboardInterrupt`). |
+
+If exit compression fails after a streaming error or `Ctrl+C`, the compression error is printed to stderr while preserving the primary exit code (`1` or `130`).
+
+## Operational Notes
+
+- Use only one `logto-file` writer process per `OUTPUT` directory; there is no cross-process file locking.
 
 ## Development
 
-Use Python 3.14 and uv on Windows:
+Use Python 3.14 and `uv` on Windows (source code lives under `src/logto_file/` and tests under `tests/`):
 
 ```powershell
 uv sync
@@ -64,7 +121,8 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-Open the repository in VS Code to use the workspace interpreter, Ruff formatter,
-pytest discovery, and CLI debug configuration.
+Open the repository in VS Code to use the configured `.venv` interpreter, Ruff formatter/import sorting, pytest discovery, and CLI debug launch configuration.
 
-CLI code lives in `src/logto_file/`; tests live under `tests/`.
+## License
+
+[MIT License](LICENSE)
