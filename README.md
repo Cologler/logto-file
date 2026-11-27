@@ -56,6 +56,8 @@ your-command | uv run logto-file logs --compress-after 10 --max-files 1000
 your-command | uv run logto-file logs --no-compress
 ```
 
+> **PowerShell 7.4+ note:** Direct native-to-native pipes (`your-command | logto-file ...`) buffer output until the upstream process exits. For live streaming from long-running native commands, see [PowerShell 7.4+ Native Pipe Buffering](#powershell-74-native-pipe-buffering).
+
 ## Options
 
 | Argument / Option | Default | Description |
@@ -108,6 +110,24 @@ If exit compression fails after a streaming error or `Ctrl+C`, the compression e
 ## Operational Notes
 
 - Use only one `logto-file` writer process per `OUTPUT` directory; there is no cross-process file locking.
+
+### PowerShell 7.4+ Native Pipe Buffering
+
+- **Cause:** In PowerShell 7.4+, piping one native executable directly into another (`your-command | logto-file ...`) uses PowerShell's native byte pipe (`PSNativeCommandPreserveBytePipe`). PowerShell buffers that byte stream until the upstream process exits before forwarding it to `logto-file`'s `stdin`. Even though `logto-file` uses `read1` and unbuffered file writes, live output from long-running native commands (such as `ping -t` or servers) will not be written to disk or printed via `--echo` until the upstream command exits.
+- **Option 1 — Use `cmd /c` (recommended for exact bytes / binary streams):**
+
+  ```powershell
+  cmd /c "your-command | uv run logto-file logs --echo"
+  ```
+
+  `cmd.exe` connects the two processes directly through an OS anonymous pipe, enabling real-time streaming without text decoding or re-encoding.
+- **Option 2 — Insert `% { $_ }` for live line-by-line text streaming:**
+
+  ```powershell
+  your-command | % { $_ } | uv run logto-file logs --echo
+  ```
+
+  Inserting a PowerShell pipeline step (`ForEach-Object` alias `%`, or `Out-String -Stream`) breaks the native byte pipe and restores live line-by-line forwarding. **Caveat:** PowerShell decodes upstream stdout using `[Console]::OutputEncoding` and re-encodes it using `$OutputEncoding` (UTF-8 by default in PowerShell 7) with platform line endings, so use this only for text streams—it does not preserve binary data or exact original bytes/encodings.
 
 ## Development
 
