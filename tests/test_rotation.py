@@ -174,7 +174,9 @@ def test_cli_rejects_invalid_sizes(tmp_path: Path, size: str) -> None:
 @pytest.mark.parametrize('data', [b'', b'first\r\n\x00\xfflast', b'x' * 70_000])
 def test_cli_echoes_binary_input_while_rotating_files(tmp_path: Path, data: bytes) -> None:
     output = tmp_path / 'logs'
-    result = CliRunner().invoke(app, [str(output), '--echo', '--max-size', '1KiB'], input=data)
+    result = CliRunner().invoke(
+        app, [str(output), '--echo', '--max-size', '1KiB', '--compress-after', '1000'], input=data
+    )
     assert result.exit_code == 0, result.output
     assert result.stdout_bytes == data
     assert b''.join(path.read_bytes() for path in sorted(output.iterdir())) == data

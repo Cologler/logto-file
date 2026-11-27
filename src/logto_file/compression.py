@@ -1,0 +1,50 @@
+import shutil
+from compression import zstd
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from .rotation import CHUNK_SIZE, _log_files
+
+
+def _compress_file(source: Path) -> None:
+    destination = source.with_suffix('.log.zst')
+
+    if destination.exists():
+        return
+
+    temporary: Path | None = None
+
+    try:
+        # Keep incomplete frames outside the recognized log namespace and retain
+        # the original until the finished archive has been published.
+        with NamedTemporaryFile(dir=source.parent, prefix=f'.{source.name}.', suffix='.tmp', delete=False) as raw:
+            temporary = Path(raw.name)
+
+            with source.open('rb') as original, zstd.open(raw, 'wb') as compressed:
+                shutil.copyfileobj(original, compressed, CHUNK_SIZE)
+
+        if destination.exists():
+            return
+
+        temporary.rename(destination)
+        source.unlink()
+    except zstd.ZstdError as error:
+        raise OSError(f'Unable to compress {source.name}: {error}') from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def compress_old_logs(directory: Path, compress_after: int) -> None:
+    """Compress older retained logs only after streaming has finished."""
+
+    if compress_after < 1:
+        raise ValueError('compress_after must be positive.')
+
+    files = sorted(_log_files(directory), reverse=True)
+
+    for _, _, path in files[compress_after:]:
+        if path.suffix == '.zst':
+            continue
+
+        _compress_file(path)

@@ -8,7 +8,7 @@ CHUNK_SIZE = 64 * 1024
 
 
 def _log_files(directory: Path) -> list[tuple[date, int, Path]]:
-    pattern = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log')
+    pattern = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log(?:\.zst)?')
     files: list[tuple[date, int, Path]] = []
 
     for path in directory.iterdir():
@@ -53,7 +53,8 @@ def _open_file(
         _, index, path = daily_files[-1]
         size = path.stat().st_size
 
-        if size >= max_size:
+        # Compressed sequences remain reserved and are never reopened for appending.
+        if path.suffix == '.zst' or size >= max_size:
             index += 1
             size = 0
 

@@ -6,6 +6,7 @@ from typing import Annotated
 import typer
 from humanfriendly import InvalidSize, parse_size
 
+from .compression import compress_old_logs
 from .rotation import copy_stream
 
 app = typer.Typer(no_args_is_help=True)
@@ -38,6 +39,10 @@ def main(
         ] = 10 * 1024 * 1024,
         max_files: Annotated[int, typer.Option(min=1, help='Maximum total files, including the current file.')] = 1000,
         echo: Annotated[bool, typer.Option('--echo', help='Also copy input bytes to stdout.')] = False,
+        compress_after: Annotated[
+            int,
+            typer.Option(min=1, help='Keep this many newest logs uncompressed; compress older logs on exit.'),
+        ] = 10,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     """Write stdin to dated logs in OUTPUT, rotating daily or at the size limit."""
 
@@ -56,7 +61,13 @@ def main(
 
             return chunk
 
-        copy_stream(read_chunk, output, max_size, max_files)
+        try:
+            copy_stream(read_chunk, output, max_size, max_files)
+        finally:
+            # copy_stream closes its file before returning or raising, so zstd
+            # never competes with the live pipe, including during Ctrl+C exit.
+            if output.is_dir():
+                compress_old_logs(output, compress_after)
     except OSError as error:
         typer.echo(f'Error: {error}', err=True)
         raise typer.Exit(code=1) from error

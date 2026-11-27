@@ -8,6 +8,7 @@ A CLI that copies piped stdin to rotating files without changing the input bytes
 your-command | uv run logto-file logs
 your-command | uv run logto-file logs --max-size 10MiB --max-files 1000
 your-command | uv run logto-file logs --echo
+your-command | uv run logto-file logs --compress-after 10 --max-files 1000
 ```
 
 - `OUTPUT` is a directory. It is created automatically if missing.
@@ -25,7 +26,17 @@ your-command | uv run logto-file logs --echo
   or a plain byte count. Decimal units use powers of 1000 (`10MB` is
   10,000,000 bytes); binary units use powers of 1024 (`10MiB` is 10,485,760
   bytes). The parsed size must be at least one byte.
-- `--max-files` is a positive integer and includes the current file.
+- `--max-files` is a positive integer and includes the current file and
+  compressed `.log.zst` files. Both formats share the same retention order.
+- `--compress-after` keeps the newest N logs uncompressed (default: 10).
+  Older retained `.log` files become individual `.log.zst` files only after
+  stdin reaches EOF or Ctrl+C ends streaming. No compression runs while the
+  pipe is being consumed. If N is at least `--max-files`, no files qualify.
+  Existing compressed logs remain compressed. The value must be positive.
+- Restarting never appends to or reuses a compressed sequence. Compression
+  publishes a complete archive before removing its original; existing
+  archive names are preserved. Forced process termination cannot run exit
+  compression.
 
 Each input chunk is written immediately. Rotation happens when data arrives;
 an idle pipe does not create empty daily files. Size boundaries can split
