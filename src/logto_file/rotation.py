@@ -1,0 +1,120 @@
+import re
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+from typing import BinaryIO
+
+CHUNK_SIZE = 64 * 1024
+
+
+def _log_files(directory: Path) -> list[tuple[date, int, Path]]:
+    pattern = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log')
+    files: list[tuple[date, int, Path]] = []
+
+    for path in directory.iterdir():
+        match = pattern.fullmatch(path.name)
+
+        if match is None or not path.is_file():
+            continue
+
+        try:
+            log_day = date.fromisoformat(match[1])
+        except ValueError:
+            continue
+
+        index = int(match[2])
+
+        if index > 0:
+            files.append((log_day, index, path))
+
+    return files
+
+
+def _prune(files: list[tuple[date, int, Path]], max_files: int, current: Path | None = None) -> None:
+    candidates = sorted(entry for entry in files if entry[2] != current)
+
+    # Always retain the open file, including when the local clock moves backward.
+    for _, _, path in candidates[: max(0, len(files) - max_files)]:
+        path.unlink()
+
+
+def _open_file(
+        directory: Path,
+        day: date,
+        max_size: int,
+        max_files: int,
+    ) -> tuple[BinaryIO, int]:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    files = _log_files(directory)
+    daily_files = sorted(entry for entry in files if entry[0] == day)
+    index = 1
+    size = 0
+
+    if daily_files:
+        _, index, path = daily_files[-1]
+        size = path.stat().st_size
+
+        if size >= max_size:
+            index += 1
+            size = 0
+
+    path = directory / f'{day.isoformat()}.{index:06d}.log'
+
+    if not any(entry[2] == path for entry in files):
+        files.append((day, index, path))
+
+    # Unbuffered output makes each received chunk visible to readers immediately.
+    stream = path.open('ab', buffering=0)
+
+    try:
+        _prune(files, max_files, path)
+    except BaseException:
+        stream.close()
+        raise
+
+    return stream, size
+
+
+def copy_stream(
+        read_chunk: Callable[[int], bytes],
+        output: Path,
+        max_size: int,
+        max_files: int,
+        today: Callable[[], date] = date.today,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    """Copy bytes with bounded memory and retain at most max_files files."""
+
+    if max_size < 1 or max_files < 1:
+        raise ValueError('max_size and max_files must be positive.')
+
+    output.mkdir(parents=True, exist_ok=True)
+    _prune(_log_files(output), max_files)
+    active_day: date | None = None
+    size = 0
+    stream: BinaryIO | None = None
+
+    try:
+        while chunk := read_chunk(CHUNK_SIZE):
+            offset = 0
+
+            while offset < len(chunk):
+                current_day = today()
+
+                if stream is None or current_day != active_day or size >= max_size:
+                    if stream is not None:
+                        stream.close()
+
+                    stream, size = _open_file(output, current_day, max_size, max_files)
+
+                active_day = current_day
+                count = min(len(chunk) - offset, max_size - size)
+                written = stream.write(memoryview(chunk)[offset : offset + count])
+
+                if written is None or written <= 0:
+                    raise OSError('Unable to write input to the output file.')
+
+                offset += written
+                size += written
+
+    finally:
+        if stream is not None:
+            stream.close()

@@ -1,0 +1,15 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "logto-file CLI",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "logto_file",
+            "args": ["--help"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}

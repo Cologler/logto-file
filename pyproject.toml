@@ -1,0 +1,45 @@
+[project]
+name = "logto-file"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "humanfriendly>=10.0",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+logto-file = "logto_file.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pyright]
+reportDeprecated = "warning"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+
+[tool.ruff]
+line-length = 120
+indent-width = 4
+
+[tool.ruff.lint]
+extend-select = [
+    "I", # isort
+    "ANN", # flake8-annotations
+]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+line-ending = "native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
