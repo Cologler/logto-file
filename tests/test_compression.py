@@ -121,10 +121,11 @@ def test_existing_destination_is_not_overwritten(tmp_path: Path) -> None:
     original = _write_log(tmp_path, 1, b'original')
     archive = _write_log(tmp_path, 1, b'existing archive', compressed=True)
     original_archive = archive.read_bytes()
-    _write_log(tmp_path, 2, b'newest')
+    newest = _write_log(tmp_path, 2, b'newest')
     compression.compress_old_logs(tmp_path, 1)
-    assert original.read_bytes() == b'original'
+    assert not original.exists()
     assert archive.read_bytes() == original_archive
+    assert sorted(tmp_path.iterdir()) == [archive, newest]
 
 
 @pytest.mark.parametrize('failure', [None, KeyboardInterrupt, OSError])
@@ -281,3 +282,28 @@ def test_compresses_oldest_first_and_stops_on_error(
     assert later.read_bytes() == b'later'
     assert newest.read_bytes() == b'newest'
     assert sorted(tmp_path.iterdir()) == [archive, failing, later, newest]
+
+
+def test_duplicate_log_is_removed_even_within_compress_after_window(tmp_path: Path) -> None:
+    oldest = _write_log(tmp_path, 1, b'oldest')
+    duplicate = _write_log(tmp_path, 2, b'duplicate')
+    archive = _write_log(tmp_path, 2, b'archive', compressed=True)
+    archive_bytes = archive.read_bytes()
+    compression.compress_old_logs(tmp_path, 2)
+    assert not duplicate.exists()
+    assert archive.read_bytes() == archive_bytes
+    assert oldest.read_bytes() == b'oldest'
+    assert sorted(tmp_path.iterdir()) == [oldest, archive]
+
+
+def test_copy_stream_removes_duplicate_log_before_retention_pruning(tmp_path: Path) -> None:
+    oldest = _write_log(tmp_path, 1, b'oldest')
+    duplicate = _write_log(tmp_path, 2, b'duplicate')
+    archive = _write_log(tmp_path, 2, b'archive', compressed=True)
+    newest = _write_log(tmp_path, 3, b'newest')
+    copy_stream(BytesIO().read1, tmp_path, 1024, 3, lambda: DAY)
+    assert not duplicate.exists()
+    assert oldest.read_bytes() == b'oldest'
+    assert _read_log(archive) == b'archive'
+    assert newest.read_bytes() == b'newest'
+    assert sorted(tmp_path.iterdir()) == [oldest, archive, newest]

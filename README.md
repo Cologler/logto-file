@@ -92,8 +92,8 @@ your-command | uv run logto-file logs --no-compress
 ### Exit Compression
 
 - Compression uses Python 3.14's built-in `compression.zstd` module and never runs while stdin is actively streaming. It runs only after streaming finishes and the active log file is closed (on EOF, `Ctrl+C`, or a stream error). Forced process termination bypasses exit compression.
-- `logto-file` keeps the newest `--compress-after` managed files (counting both `.log` and `.log.zst`) uncompressed and compresses older `.log` files into individual `.log.zst` files. If `--compress-after` is greater than or equal to `--max-files`, no files qualify for compression.
-- Each archive is published atomically: compressed data is written to a temporary file outside the managed log namespace, renamed to `.log.zst` once complete, and only then is the original `.log` removed. Existing `.log.zst` archives are never overwritten or recompressed; if compression fails, the original `.log` is kept intact and the temporary file is cleaned up.
+- `logto-file` keeps the newest `--compress-after` managed files (counting both `.log` and `.log.zst`) uncompressed and compresses older `.log` files into individual `.log.zst` files from oldest to newest (stopping on error). If `--compress-after` is greater than or equal to `--max-files`, no files qualify for compression.
+- Each archive is published atomically: compressed data is written to a temporary file outside the managed log namespace, renamed to `.log.zst` once complete, and only then is the original `.log` removed. Existing `.log.zst` archives are never overwritten or recompressed; if a `.log` and its `.log.zst` archive coexist from an interrupted compression, the existing `.log.zst` archive is preserved and the redundant `.log` is removed before retention and compression counting. If compression fails before publishing, the original `.log` is kept intact and the temporary file is cleaned up.
 - `--no-compress` skips exit compression while keeping rotation, retention (including existing `.log.zst` files), and `--echo` active.
 
 ## Exit Codes

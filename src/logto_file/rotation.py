@@ -30,6 +30,26 @@ def _log_files(directory: Path) -> list[tuple[date, int, Path]]:
     return files
 
 
+def _cleanup_compressed_duplicates(files: list[tuple[date, int, Path]]) -> list[tuple[date, int, Path]]:
+    compressed_keys = {(day, index) for day, index, path in files if path.suffix == '.zst'}
+
+    if not compressed_keys:
+        return files
+
+    retained: list[tuple[date, int, Path]] = []
+
+    for entry in sorted(files):
+        day, index, path = entry
+
+        if path.suffix == '.log' and (day, index) in compressed_keys:
+            path.unlink()
+            continue
+
+        retained.append(entry)
+
+    return retained
+
+
 def _prune(files: list[tuple[date, int, Path]], max_files: int, current: Path | None = None) -> None:
     candidates = sorted(entry for entry in files if entry[2] != current)
 
@@ -44,7 +64,7 @@ def _open_file(
         max_size: int,
         max_files: int,
     ) -> tuple[BinaryIO, int]:  # fmt: skip  # Preserve the project's multiline parameter indentation.
-    files = _log_files(directory)
+    files = _cleanup_compressed_duplicates(_log_files(directory))
     daily_files = sorted(entry for entry in files if entry[0] == day)
     index = 1
     size = 0
@@ -106,7 +126,7 @@ def copy_stream(
         raise ValueError('max_size and max_files must be positive.')
 
     output.mkdir(parents=True, exist_ok=True)
-    _prune(_log_files(output), max_files)
+    _prune(_cleanup_compressed_duplicates(_log_files(output)), max_files)
     active_day: date | None = None
     size = 0
     stream: BinaryIO | None = None

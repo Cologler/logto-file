@@ -3,11 +3,15 @@ from compression import zstd
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .rotation import CHUNK_SIZE, _log_files
+from .rotation import CHUNK_SIZE, _cleanup_compressed_duplicates, _log_files
 
 
 def _compress_file(source: Path) -> None:
     destination = source.with_suffix('.log.zst')
+
+    if not destination.is_symlink() and destination.is_file():
+        source.unlink()
+        return
 
     if destination.exists():
         return
@@ -22,6 +26,10 @@ def _compress_file(source: Path) -> None:
 
             with source.open('rb') as original, zstd.open(raw, 'wb') as compressed:
                 shutil.copyfileobj(original, compressed, CHUNK_SIZE)
+
+        if not destination.is_symlink() and destination.is_file():
+            source.unlink()
+            return
 
         if destination.exists():
             return
@@ -41,7 +49,7 @@ def compress_old_logs(directory: Path, compress_after: int) -> None:
     if compress_after < 1:
         raise ValueError('compress_after must be positive.')
 
-    files = sorted(_log_files(directory))
+    files = sorted(_cleanup_compressed_duplicates(_log_files(directory)))
 
     for _, _, path in files[:-compress_after]:
         if path.suffix == '.zst':
