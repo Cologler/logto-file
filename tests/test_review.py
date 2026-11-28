@@ -10,7 +10,7 @@ import typer
 from typer.testing import CliRunner
 
 from logto_file import cli
-from logto_file.storage import OutputDir
+from logto_file.storage import OpenedLogFile, OutputDir
 from logto_file.stream import BlockStreamReader, StreamBlock, copy_stream
 from logto_file.writers import LogFileWriter
 
@@ -60,6 +60,54 @@ def test_echo_retries_partial_writes(tmp_path: Path, monkeypatch: pytest.MonkeyP
         cli.main(tmp_path, echo=True)
 
     assert writer.getvalue() == data
+
+
+@pytest.mark.parametrize(('fail_on_call', 'expected'), [(2, b'one'), (3, b'one\nx')])
+def test_log_write_failure_stops_log_writes(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        fail_on_call: int,
+        expected: bytes,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    older = tmp_path / '2000-01-01.000001.log'
+    older.write_bytes(b'older\n')
+    real_open = OutputDir.open_log_file
+    write_calls = 0
+
+    def open_failing_log(
+            output: OutputDir,
+            day: date,
+            max_size: int,
+            *,
+            create_new: bool = False,
+        ) -> OpenedLogFile:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+        opened = real_open(output, day, max_size, create_new=create_new)
+        real_write = opened.stream.write
+
+        def write(data: Buffer, /) -> int:
+            nonlocal write_calls
+            write_calls += 1
+
+            if write_calls == fail_on_call:
+                raise OSError('injected log write failure')
+
+            view = memoryview(data)
+
+            if write_calls == fail_on_call - 1:
+                view = view[:-1]
+
+            return real_write(view)
+
+        monkeypatch.setattr(opened.stream, 'write', write)
+        return opened
+
+    monkeypatch.setattr(OutputDir, 'open_log_file', open_failing_log)
+    result = CliRunner().invoke(cli.app, [str(tmp_path), '--compress-after', '1'], input=b'one\nxy')
+    assert result.exit_code == 1
+    assert 'injected log write failure' in result.stderr
+    assert write_calls == fail_on_call
+    assert older.with_suffix('.log.zst').is_file()
+    assert [path.read_bytes() for path in tmp_path.glob('*.log')] == [expected]
 
 
 @pytest.mark.parametrize('stream_failure', [OSError, KeyboardInterrupt])

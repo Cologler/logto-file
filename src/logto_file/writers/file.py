@@ -189,15 +189,27 @@ class LogFileWriter:
 
     def write(self, blocks: Sequence[StreamBlock]) -> None:
 
-        for block in blocks:
-            data, ends_line = _encode(block)
+        if self._closed:
+            raise OSError('Cannot write to a closed log.')
 
-            if data:
-                self._accept(data, ends_line)
+        try:
+            for block in blocks:
+                data, ends_line = _encode(block)
 
-        self._flush()
+                if data:
+                    self._accept(data, ends_line)
 
-    def close(self) -> None:
+            self._flush()
+        except OSError as error:
+            # A failed batch may be partly on disk. Shutdown must never replay it.
+            try:
+                self.close(flush=False)
+            except OSError as close_error:
+                error.add_note(str(close_error))
+
+            raise
+
+    def close(self, *, flush: bool = True) -> None:
 
         if self._closed:
             return
@@ -206,12 +218,12 @@ class LogFileWriter:
         close_error: OSError | None = None
 
         # An unterminated trailing line that never crossed the half-line limit belongs to the active file.
-        if self._pending_line and self._stream is not None:
+        if flush and self._pending_line and self._stream is not None:
             try:
                 self._commit_pending()
                 self._flush()
             except OSError as error:
-                close_error = _record_close_error(close_error, error)
+                close_error = error
 
         self._pending_line.clear()
         self._outbox.clear()

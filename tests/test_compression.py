@@ -159,10 +159,10 @@ def test_cli_compresses_only_after_streaming_stops(
             ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
             super().__init__(output_dir, max_size, today)
 
-        def close(self) -> None:
+        def close(self, *, flush: bool = True) -> None:
             nonlocal streaming
             streaming = False
-            super().close()
+            super().close(flush=flush)
 
     class TestReader:
         def __init__(self, *args: object, **kwargs: object) -> None:

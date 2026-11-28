@@ -32,6 +32,7 @@
    - `StdoutWriter` processes each batch through a single `match block:` loop, lazily constructing a Rich `Console` only when a `Timestamp` block arrives and flushing persisted bytes before returning.
 4. **Shutdown (`LogFileWriter.close()`)**:
    - Flushes any unterminated `_pending_line` remaining on an open stream (guaranteed within the half-line threshold), closes any open file handle, ensures empty-stream runs still prepare `OutputDir` and run `OutputDir.prune_log_files()` once, and then runs `OutputDir.compress_old_logs()`.
+   - On a failed write, `close(flush=False)` discards buffered log bytes because the failed write may already have transferred some bytes.
    - Any secondary `OSError` during `close()` is attached via `add_note()` so `copy_stream` and `cli.py` preserve primary streaming/`KeyboardInterrupt` failures and exit codes (`1` or `130`).
 
 ## Invariants & Boundaries
