@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from logto_file import cli, compression, storage
 from logto_file.storage import OutputDir
-from logto_file.stream import BlockStreamReader, Chunk, StreamBlock, copy_stream
+from logto_file.stream import BlockStreamReader, Chunk, Newline, StreamBlock, copy_stream
 from logto_file.writers import LogFileWriter
 
 DAY = date(2026, 11, 27)
@@ -172,7 +172,7 @@ def test_cli_compresses_only_after_streaming_stops(
             self._reads += 1
 
             if self._reads == 1:
-                return [Chunk(b'inputnewes')]
+                return [Chunk(b'input'), Newline(), Chunk(b'newes'), Newline()]
 
             assert not list(output.glob('*.zst'))
             assert not compressed
@@ -191,27 +191,30 @@ def test_cli_compresses_only_after_streaming_stops(
     monkeypatch.setattr(cli, 'BlockStreamReader', TestReader)
     monkeypatch.setattr(cli, 'LogFileWriter', FixedDayWriter)
     monkeypatch.setattr(storage, 'compress_file', compress)
-    arguments = [str(output), '--max-size', '5B', '--compress-after', str(compress_after)]
-    result = CliRunner().invoke(cli.app, arguments, input=b'input')
+    arguments = [str(output), '--max-size', '6B', '--compress-after', str(compress_after)]
+    result = CliRunner().invoke(cli.app, arguments, input=b'input\n')
     expected_exit = 0 if failure is None else 130 if failure is KeyboardInterrupt else 1
     assert result.exit_code == expected_exit, result.output
     assert compressed is (compress_after > 0)
     filename = '2026-11-27.000001.log' if compress_after == 0 else '2026-11-27.000001.log.zst'
-    assert _read_log(output / filename) == b'input'
+    assert _read_log(output / filename) == b'input\n'
 
 
 def test_cli_default_threshold_keeps_ten_newest_files(tmp_path: Path) -> None:
     output = tmp_path / 'logs'
-    result = CliRunner().invoke(cli.app, [str(output), '--max-size', '1B'], input=b'abcdefghijk')
+    data = b'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n'
+    result = CliRunner().invoke(cli.app, [str(output), '--max-size', '1B'], input=data)
     assert result.exit_code == 0, result.output
     assert len(list(output.glob('*.log'))) == 10
     assert len(list(output.glob('*.log.zst'))) == 1
-    assert b''.join(_read_log(path) for path in sorted(output.iterdir())) == b'abcdefghijk'
+    assert b''.join(_read_log(path) for path in sorted(output.iterdir())) == data
 
 
 def test_threshold_at_least_max_files_does_not_compress(tmp_path: Path) -> None:
     output = tmp_path / 'logs'
-    result = CliRunner().invoke(cli.app, [str(output), '--max-size', '1B', '--max-files', '2'], input=b'abcde')
+    result = CliRunner().invoke(
+        cli.app, [str(output), '--max-size', '1B', '--max-files', '2'], input=b'a\nb\nc\nd\ne\n'
+    )
     assert result.exit_code == 0, result.output
     assert len(list(output.iterdir())) == 2
     assert not list(output.glob('*.zst'))
@@ -219,7 +222,7 @@ def test_threshold_at_least_max_files_does_not_compress(tmp_path: Path) -> None:
 
 def test_cli_echo_preserves_all_bytes_with_compression_and_retention(tmp_path: Path) -> None:
     output = tmp_path / 'logs'
-    data = b'\x00\xffabcdefghij'
+    data = b'\x00\xff\nab\ncd\nef\n'
     result = CliRunner().invoke(
         cli.app,
         [str(output), '--max-size', '3B', '--max-files', '3', '--compress-after', '1', '--echo'],
@@ -259,7 +262,7 @@ def test_zero_threshold_skips_compression(tmp_path: Path) -> None:
 
 def test_zero_compress_after_disables_compression_and_preserves_echo_and_retention(tmp_path: Path) -> None:
     output = tmp_path / 'logs'
-    data = b'\x00\xffabcdefghij'
+    data = b'\x00\xff\nab\ncd\nef\n'
     result = CliRunner().invoke(
         cli.app,
         [str(output), '--max-size', '3B', '--max-files', '3', '--compress-after', '0', '--echo'],

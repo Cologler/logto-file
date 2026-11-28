@@ -1,3 +1,4 @@
+import json
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -25,11 +26,11 @@ def test_preserves_binary_input_and_creates_directory(tmp_path: Path) -> None:
 
 def test_size_rotation_and_exact_boundary(tmp_path: Path) -> None:
     copy_stream(
-        BlockStreamReader(BytesIO(b'abcdefghij').read1),
+        BlockStreamReader(BytesIO(b'abcd\nefgh\n').read1),
         [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
     )
-    assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'abcde'
-    assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'fghij'
+    assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'abcd\n'
+    assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'efgh\n'
     assert len(list(tmp_path.iterdir())) == 2
 
 
@@ -39,12 +40,12 @@ def test_retention_counts_current_file_and_preserves_other_files(tmp_path: Path)
     malformed = tmp_path / '2026-99-99.000001.log'
     malformed.write_bytes(b'keep')
     copy_stream(
-        BlockStreamReader(BytesIO(b'abcdefghij').read1),
+        BlockStreamReader(BytesIO(b'a\nb\nc\nd\ne\n').read1),
         [LogFileWriter(OutputDir(tmp_path, max_files=3), 2, lambda: DAY)],
     )
-    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'ef'
-    assert (tmp_path / '2026-11-27.000004.log').read_bytes() == b'gh'
-    assert (tmp_path / '2026-11-27.000005.log').read_bytes() == b'ij'
+    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'c\n'
+    assert (tmp_path / '2026-11-27.000004.log').read_bytes() == b'd\n'
+    assert (tmp_path / '2026-11-27.000005.log').read_bytes() == b'e\n'
     assert not (tmp_path / '2026-11-27.000001.log').exists()
     assert not (tmp_path / '2026-11-27.000002.log').exists()
     assert unrelated.read_bytes() == malformed.read_bytes() == b'keep'
@@ -52,10 +53,10 @@ def test_retention_counts_current_file_and_preserves_other_files(tmp_path: Path)
 
 def test_max_files_one_keeps_only_current_file(tmp_path: Path) -> None:
     copy_stream(
-        BlockStreamReader(BytesIO(b'abcdefg').read1),
+        BlockStreamReader(BytesIO(b'ab\ncd\ne\n').read1),
         [LogFileWriter(OutputDir(tmp_path, max_files=1), 3, lambda: DAY)],
     )
-    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'g'
+    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'e\n'
     assert len(list(tmp_path.iterdir())) == 1
 
 
@@ -74,14 +75,14 @@ def test_restart_appends_to_latest_current_day_file(tmp_path: Path) -> None:
     older = tmp_path / '2026-11-27.000001.log'
     older.write_bytes(b'older')
     current = tmp_path / '2026-11-27.000002.log'
-    current.write_bytes(b'abc')
+    current.write_bytes(b'ab\n')
     copy_stream(
-        BlockStreamReader(BytesIO(b'def').read1),
+        BlockStreamReader(BytesIO(b'cde\nf\n').read1),
         [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
     )
     assert older.read_bytes() == b'older'
-    assert current.read_bytes() == b'abcde'
-    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'f'
+    assert current.read_bytes() == b'ab\ncde\n'
+    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'f\n'
 
 
 def test_restart_on_new_day_creates_new_file(tmp_path: Path) -> None:
@@ -199,12 +200,13 @@ def test_cli_rejects_file_as_output(tmp_path: Path) -> None:
 )
 def test_cli_parses_size_units(tmp_path: Path, size: str, expected: int) -> None:
     output = tmp_path / 'logs'
-    result = CliRunner().invoke(app, [str(output), '--max-size', size], input=b'x' * expected + b'y')
+    data = b'x' * (expected - 2) + b'\n\nb\n'
+    result = CliRunner().invoke(app, [str(output), '--max-size', size], input=data)
     assert result.exit_code == 0, result.output
     files = sorted(output.iterdir())
     assert len(files) == 2
     assert files[0].stat().st_size == expected
-    assert files[1].read_bytes() == b'y'
+    assert files[1].read_bytes() == b'b\n'
 
 
 @pytest.mark.parametrize('size', ['0', '0MB', '-1MiB', 'invalid', '1XB'])
@@ -215,7 +217,7 @@ def test_cli_rejects_invalid_sizes(tmp_path: Path, size: str) -> None:
     assert not output.exists()
 
 
-@pytest.mark.parametrize('data', [b'', b'first\r\n\x00\xfflast', b'x' * 70_000])
+@pytest.mark.parametrize('data', [b'', b'first\r\n\x00\xfflast', (b'x' * 99 + b'\n') * 700])
 def test_cli_echoes_binary_input_while_rotating_files(tmp_path: Path, data: bytes) -> None:
     output = tmp_path / 'logs'
     result = CliRunner().invoke(
@@ -224,3 +226,147 @@ def test_cli_echoes_binary_input_while_rotating_files(tmp_path: Path, data: byte
     assert result.exit_code == 0, result.output
     assert result.stdout_bytes == data
     assert b''.join(path.read_bytes() for path in sorted(output.iterdir())) == data
+
+
+def test_jsonl_lines_never_split_across_rotated_files(tmp_path: Path) -> None:
+    lines = [json.dumps({'id': index, 'payload': 'x' * 25}).encode() + b'\n' for index in range(20)]
+    payload = b''.join(lines)
+    chunks = [payload[offset : offset + 17] for offset in range(0, len(payload), 17)] + [b'']
+    chunk_iter = iter(chunks)
+    copy_stream(
+        BlockStreamReader(lambda _: next(chunk_iter)),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 120, lambda: DAY)],
+    )
+    files = sorted(tmp_path.iterdir())
+    assert len(files) >= 4
+    parsed_ids: list[int] = []
+
+    for path in files:
+        content = path.read_bytes()
+        assert content.endswith(b'\n')
+
+        for raw_line in content.splitlines():
+            record = json.loads(raw_line)
+            parsed_ids.append(record['id'])
+
+    assert parsed_ids == list(range(20))
+    assert b''.join(path.read_bytes() for path in files) == payload
+
+
+def test_half_line_rule_keeps_line_at_tie_and_rotates_past_half(tmp_path: Path) -> None:
+    tie_dir = tmp_path / 'tie'
+    copy_stream(
+        BlockStreamReader(BytesIO(b'1234567\nabc\nz\n').read1),
+        [LogFileWriter(OutputDir(tie_dir, max_files=1000), 10, lambda: DAY)],
+    )
+    assert (tie_dir / '2026-11-27.000001.log').read_bytes() == b'1234567\nabc\n'
+    assert (tie_dir / '2026-11-27.000002.log').read_bytes() == b'z\n'
+
+    over_dir = tmp_path / 'over'
+    copy_stream(
+        BlockStreamReader(BytesIO(b'1234567\nabcd\n').read1),
+        [LogFileWriter(OutputDir(over_dir, max_files=1000), 10, lambda: DAY)],
+    )
+    assert (over_dir / '2026-11-27.000001.log').read_bytes() == b'1234567\n'
+    assert (over_dir / '2026-11-27.000002.log').read_bytes() == b'abcd\n'
+
+
+def test_empty_current_file_never_rotates_for_oversized_line(tmp_path: Path) -> None:
+    copy_stream(
+        BlockStreamReader(BytesIO(b'0123456789\nnext\n').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
+    )
+    assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'0123456789\n'
+    assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'next\n'
+
+
+def test_half_line_rule_rotates_mid_chunk_once_threshold_exceeded(tmp_path: Path) -> None:
+    chunks = [b'1234567\n', b'ab', b'cde', b'f\n', b'']
+    step = 0
+    first = tmp_path / '2026-11-27.000001.log'
+    second = tmp_path / '2026-11-27.000002.log'
+
+    def read_chunk(_: int) -> bytes:
+        nonlocal step
+
+        if step == 2:
+            assert first.read_bytes() == b'1234567\n'
+            assert not second.exists()
+        elif step == 3:
+            assert first.read_bytes() == b'1234567\n'
+            assert second.read_bytes() == b'abcde'
+
+        chunk = chunks[step]
+        step += 1
+        return chunk
+
+    copy_stream(BlockStreamReader(read_chunk), [LogFileWriter(OutputDir(tmp_path, max_files=1000), 10, lambda: DAY)])
+    assert first.read_bytes() == b'1234567\n'
+    assert second.read_bytes() == b'abcdef\n'
+
+
+def test_half_line_rule_flushes_unterminated_trailing_line_on_close(tmp_path: Path) -> None:
+    chunks = iter([b'1234567\n', b'ab', b'cd', b''])
+    copy_stream(
+        BlockStreamReader(lambda _: next(chunks)),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 10, lambda: DAY)],
+    )
+    files = sorted(tmp_path.iterdir())
+    assert len(files) == 1
+    assert files[0].read_bytes() == b'1234567\nabcd'
+
+
+def test_restart_applies_half_line_rule_against_existing_file(tmp_path: Path) -> None:
+    existing = tmp_path / '2026-11-27.000001.log'
+    existing.write_bytes(b'1234567\n')
+    copy_stream(
+        BlockStreamReader(BytesIO(b'abcd\n').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 10, lambda: DAY)],
+    )
+    assert existing.read_bytes() == b'1234567\n'
+    assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'abcd\n'
+
+
+def test_stream_without_newline_never_rotates_mid_line(tmp_path: Path) -> None:
+    chunks = iter([b'123456', b'789012', b''])
+    copy_stream(
+        BlockStreamReader(lambda _: next(chunks)),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
+    )
+    files = sorted(tmp_path.iterdir())
+    assert len(files) == 1
+    assert files[0].read_bytes() == b'123456789012'
+
+
+def test_midnight_change_mid_line_waits_for_newline(tmp_path: Path) -> None:
+    next_day = date(2026, 11, 28)
+
+    direct_dir = tmp_path / 'direct'
+    direct_days = iter([DAY, next_day, next_day])
+    direct_chunks = iter([b'part1-', b'part2\n', b'next day\n', b''])
+    copy_stream(
+        BlockStreamReader(lambda _: next(direct_chunks)),
+        [LogFileWriter(OutputDir(direct_dir, max_files=1000), 1024, lambda: next(direct_days))],
+    )
+    assert (direct_dir / '2026-11-27.000001.log').read_bytes() == b'part1-part2\n'
+    assert (direct_dir / '2026-11-28.000001.log').read_bytes() == b'next day\n'
+
+    pending_dir = tmp_path / 'pending'
+    pending_days = iter([DAY, DAY, next_day, next_day])
+    pending_chunks = iter([b'1234567\n', b'ab', b'cde', b'f\n', b'next day\n', b''])
+    copy_stream(
+        BlockStreamReader(lambda _: next(pending_chunks)),
+        [LogFileWriter(OutputDir(pending_dir, max_files=1000), 10, lambda: next(pending_days))],
+    )
+    assert (pending_dir / '2026-11-27.000001.log').read_bytes() == b'1234567\n'
+    assert (pending_dir / '2026-11-27.000002.log').read_bytes() == b'abcdef\n'
+    assert (pending_dir / '2026-11-28.000001.log').read_bytes() == b'next day\n'
+
+
+def test_empty_lines_rotate_cleanly_at_size_boundary(tmp_path: Path) -> None:
+    copy_stream(
+        BlockStreamReader(BytesIO(b'\n\n\n').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 2, lambda: DAY)],
+    )
+    assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'\n\n'
+    assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'\n'

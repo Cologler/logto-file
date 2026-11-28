@@ -137,6 +137,8 @@ class OutputDir:
             files: list[LogFile],
             day: date,
             max_size: int,
+            *,
+            create_new: bool = False,
         ) -> tuple[Path, int, bool]:  # fmt: skip  # Preserve the project's multiline parameter indentation.
         daily_files = sorted(entry for entry in files if entry.day == day)
 
@@ -144,7 +146,7 @@ class OutputDir:
             latest = daily_files[-1]
 
             # Compressed sequences remain reserved and are never reopened for appending.
-            if not latest.is_compressed:
+            if not create_new and not latest.is_compressed:
                 size = latest.path.stat().st_size
 
                 if size < max_size:
@@ -156,14 +158,14 @@ class OutputDir:
 
         return self._path / f'{day.isoformat()}.{next_index:06d}.log', 0, True
 
-    def open_log_file(self, day: date, max_size: int) -> OpenedLogFile:
+    def open_log_file(self, day: date, max_size: int, *, create_new: bool = False) -> OpenedLogFile:
         """Open today's active log file for appending or exclusively create the next sequence."""
 
         if max_size < 1:
             raise ValueError('max_size must be positive.')
 
         self.ensure()
-        path, size, is_new = self._next_log_target(self.list_log_files(), day, max_size)
+        path, size, is_new = self._next_log_target(self.list_log_files(), day, max_size, create_new=create_new)
 
         # Exclusive creation refuses occupied names that discovery did not recognize,
         # including symlinks that would redirect writes outside the log directory.

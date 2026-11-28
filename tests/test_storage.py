@@ -154,3 +154,19 @@ def test_open_log_file_refuses_symlink_target_outside_directory(tmp_path: Path) 
         OutputDir(output).open_log_file(DAY, max_size=1024)
 
     assert outside.read_bytes() == b'protected'
+
+
+def test_open_log_file_create_new_skips_underfull_latest_file(tmp_path: Path) -> None:
+    existing = tmp_path / '2026-11-27.000001.log'
+    existing.write_bytes(b'1234567\n')
+
+    opened = OutputDir(tmp_path).open_log_file(DAY, max_size=1024, create_new=True)
+
+    try:
+        assert opened.path == tmp_path / '2026-11-27.000002.log'
+        assert opened.size == 0
+        assert opened.is_new is True
+    finally:
+        opened.stream.close()
+
+    assert existing.read_bytes() == b'1234567\n'

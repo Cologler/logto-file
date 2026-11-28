@@ -73,7 +73,7 @@ your-command | uv run logto-file logs --compress-after 0
 | Argument / Option | Default | Description |
 | --- | --- | --- |
 | `OUTPUT` | *(required)* | Output directory, created automatically if missing. Rejected with exit code `2` if it points to an existing file. |
-| `--max-size SIZE` | `10MiB` | Rotate at this byte limit. Accepts `humanfriendly` sizes: plain byte counts (`1000`), decimal units using powers of 1000 (`10MB` = 10,000,000 bytes, `1.5GB`), or binary units using powers of 1024 (`10MiB` = 10,485,760 bytes, `1KiB` = 1,024 bytes). Must be at least 1 byte. |
+| `--max-size SIZE` | `10MiB` | Target maximum file size before rotating at a line boundary. Accepts `humanfriendly` sizes: plain byte counts (`1000`), decimal units using powers of 1000 (`10MB` = 10,000,000 bytes, `1.5GB`), or binary units using powers of 1024 (`10MiB` = 10,485,760 bytes, `1KiB` = 1,024 bytes). Must be at least 1 byte. |
 | `--max-files INT` | `1000` | Maximum managed log files retained, including the active file and `.log.zst` archives. Must be at least 1. |
 | `--echo` | `off` | Also write each received chunk to stdout (flushed immediately) after writing it to disk. |
 | `--timestamp` | `off` | Prefix each LF-delimited line with a local `[HH:MM:SS.mmm] ` timestamp on disk, and color the timestamp with Rich in `--echo` when stdout supports color. |
@@ -91,8 +91,8 @@ your-command | uv run logto-file logs --compress-after 0
 
 - `logto-file` checks `sys.stdin.isatty()` and refuses interactive terminal input with exit code `2` before creating `OUTPUT` or touching existing logs, while still accepting piped or redirected stdin (such as `< input.txt` or `< NUL`).
 - Input bytes are copied verbatim from stdin without text decoding or newline conversion. `logto-file` reads available pipe data (`read1`, up to 64 KiB) and writes immediately with unbuffered file I/O (`buffering=0`).
-- Rotation is lazy and triggers only when bytes arrive—either when the local calendar day changes or when the active file reaches `--max-size`. An empty or idle pipe does not create empty log files, though startup still ensures `OUTPUT` exists and enforces retention on existing managed files.
-- Size boundaries are strict byte limits and may split lines or multibyte UTF-8 characters across files. Concatenating retained files in chronological order (after decompressing `.log.zst` files) reproduces the retained byte stream.
+- Rotation is lazy and strictly aligned to LF (`\n`) line boundaries: `logto-file` never splits a single line across files on either a local calendar day change or `--max-size` overflow. An empty or idle pipe does not create empty log files, and a stream without `\n` writes continuously to the current file.
+- At the start of a line on the same calendar day, `logto-file` keeps a line in the active file whenever the active file is empty (`0` bytes) or `current_size + line_length / 2 <= --max-size`, and rotates to a new sequence file before writing when `current_size >= --max-size` or `current_size + line_length / 2 > --max-size`. Concatenating retained files in chronological order (after decompressing `.log.zst` files) reproduces the retained byte stream.
 - With `--echo`, each chunk is persisted to disk before it is written to stdout (retrying partial writes) and flushed immediately. An echo failure exits with code `1` without discarding the chunk already written to disk and without emitting a Python shutdown traceback.
 - With `--timestamp`, each line (split strictly on LF `\n`, preserving bare `\r`, binary bytes, and literal `[...]` text verbatim) is prefixed with a local `[HH:MM:SS.mmm] ` timestamp as bytes arrive. Log files always receive plain ASCII timestamps; `--echo` styles only the timestamp prefix using Rich when stdout is a color terminal (and omits ANSI escape sequences when redirected or when `NO_COLOR` is set).
 

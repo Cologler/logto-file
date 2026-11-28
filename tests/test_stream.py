@@ -485,3 +485,21 @@ def test_cli_timestamp_works_with_rotation_and_exit_compression(tmp_path: Path) 
     combined = b''.join(read_any(path) for path in files)
     assert combined == result.stdout_bytes
     assert len(combined.splitlines()) == 3
+
+
+def test_timestamp_prefix_and_line_body_are_not_split_across_files(tmp_path: Path) -> None:
+    moments = iter(
+        [
+            datetime(2026, 11, 27, 8, 0, 0, 1_000),
+            datetime(2026, 11, 27, 8, 0, 0, 2_000),
+            datetime(2026, 11, 27, 8, 0, 0, 3_000),
+        ]
+    )
+    reader = TimestampStreamReader(BlockStreamReader(BytesIO(b'first\nsecond\nthird\n').read1), lambda: next(moments))
+    copy_stream(reader, [LogFileWriter(OutputDir(tmp_path), 10, lambda: DAY)])
+    files = sorted(tmp_path.iterdir())
+    assert [path.read_bytes() for path in files] == [
+        b'[08:00:00.001] first\n',
+        b'[08:00:00.002] second\n',
+        b'[08:00:00.003] third\n',
+    ]
