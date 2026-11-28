@@ -307,3 +307,37 @@ def test_copy_stream_removes_duplicate_log_before_retention_pruning(tmp_path: Pa
     assert _read_log(archive) == b'archive'
     assert newest.read_bytes() == b'newest'
     assert sorted(tmp_path.iterdir()) == [oldest, archive, newest]
+
+
+@pytest.mark.parametrize('target_exists', [False, True])
+def test_symlink_destination_skips_compression_and_preserves_original(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        target_exists: bool,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    original = _write_log(tmp_path, 1, b'original')
+    _write_log(tmp_path, 2, b'newest')
+    outside = tmp_path / 'outside.zst'
+
+    if target_exists:
+        outside.write_bytes(b'protected')
+
+    destination = original.with_suffix('.log.zst')
+
+    try:
+        destination.symlink_to(outside)
+    except OSError as error:
+        pytest.skip(f'Symlink creation unavailable: {error}')
+
+    def fail_temp(*args: object, **kwargs: object) -> BinaryIO:
+        raise AssertionError('NamedTemporaryFile should not be called for symlink destinations')
+
+    monkeypatch.setattr(compression, 'NamedTemporaryFile', fail_temp)
+    compression.compress_old_logs(tmp_path, 1)
+    assert original.read_bytes() == b'original'
+    assert destination.is_symlink()
+
+    if target_exists:
+        assert outside.read_bytes() == b'protected'
+    else:
+        assert not outside.exists()

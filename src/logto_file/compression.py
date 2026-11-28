@@ -13,7 +13,7 @@ def _compress_file(source: Path) -> None:
         source.unlink()
         return
 
-    if destination.exists():
+    if destination.exists(follow_symlinks=False):
         return
 
     temporary: Path | None = None
@@ -31,7 +31,7 @@ def _compress_file(source: Path) -> None:
             source.unlink()
             return
 
-        if destination.exists():
+        if destination.exists(follow_symlinks=False):
             return
 
         temporary.rename(destination)
