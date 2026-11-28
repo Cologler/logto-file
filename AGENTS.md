@@ -41,6 +41,12 @@
   for correctness. Use explicit synchronization or thread-safe abstractions for
   shared mutable state, including compound read-modify-write and check-then-act
   operations.
+- **Tests and requirements:** Tests must follow requirements. When requirements
+  and existing tests conflict, update the tests rather than altering the design
+  or implementation to fit the tests.
+- **Test-only parameters:** When adding a parameter to a public function or
+  method for unit testing, prefix the parameter name with `_` and state in the
+  docstring that it is prohibited for external use.
 - **Blank lines around statement blocks:** Place a blank line before and after
   a statement block, such as an `if` or `try` statement. If variables declared
   immediately before the block are used only by it, treat their declarations as
