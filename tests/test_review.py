@@ -25,6 +25,11 @@ class PartialWriter(BytesIO):
         return super().write(memoryview(data)[:2])
 
 
+class TtyStdin(TextIOWrapper):
+    def isatty(self) -> bool:
+        return True
+
+
 def test_echo_failure_does_not_discard_the_chunk_already_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data = b'important log data'
     stdin = TextIOWrapper(BytesIO(data))
@@ -147,3 +152,66 @@ def test_retention_failure_does_not_leave_a_new_empty_file(tmp_path: Path) -> No
 
     assert sorted(tmp_path.iterdir()) == [original]
     assert original.read_bytes() == b'old'
+
+
+def test_tty_stdin_refuses_without_creating_output(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    output = tmp_path / 'logs'
+    stdin = TtyStdin(BytesIO(b'should not be read'))
+
+    with monkeypatch.context() as patches:
+        patches.setattr(sys, 'stdin', stdin)
+
+        with pytest.raises(typer.Exit) as failure:
+            cli.main(output)
+
+    assert failure.value.exit_code == 2
+    assert 'refusing to read from a terminal' in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_tty_stdin_refuses_without_modifying_existing_logs(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    logs = [tmp_path / f'2026-11-27.00000{index}.log' for index in range(1, 4)]
+
+    for index, path in enumerate(logs, start=1):
+        path.write_bytes(f'log-{index}'.encode())
+
+    stdin = TtyStdin(BytesIO(b'should not be read'))
+
+    with monkeypatch.context() as patches:
+        patches.setattr(sys, 'stdin', stdin)
+
+        with pytest.raises(typer.Exit) as failure:
+            cli.main(tmp_path, max_files=1, compress_after=1)
+
+    assert failure.value.exit_code == 2
+    assert 'refusing to read from a terminal' in capsys.readouterr().err
+    assert sorted(tmp_path.iterdir()) == logs
+
+    for index, path in enumerate(logs, start=1):
+        assert path.read_bytes() == f'log-{index}'.encode()
+
+
+def test_missing_stdin_exits_with_error_without_creating_output(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    output = tmp_path / 'logs'
+
+    with monkeypatch.context() as patches:
+        patches.setattr(sys, 'stdin', None)
+
+        with pytest.raises(typer.Exit) as failure:
+            cli.main(output)
+
+    assert failure.value.exit_code == 1
+    assert 'Standard input is not available' in capsys.readouterr().err
+    assert not output.exists()

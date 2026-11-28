@@ -6,17 +6,17 @@
   - Console script `logto-file = "logto_file.cli:app"` (`pyproject.toml`)
   - Package runner `src/logto_file/__main__.py` (`python -m logto_file`)
 - **Modules (`src/logto_file/`)**:
-  - `cli.py`: Typer CLI definition (`app`, `main`), `--max-size` validation via `humanfriendly.parse_size`, binary `read1`/`read` selection, `--echo` partial-write/flush handling (`_echo_chunk`), failed-stdout descriptor silencing (`_silence_failed_stdout`), shutdown exit-compression orchestration, and exit code mapping (`0`, `1`, `2`, `130`).
+  - `cli.py`: Typer CLI definition (`app`, `main`), `--max-size` validation via `humanfriendly.parse_size`, missing/TTY `sys.stdin` rejection before side effects, binary `read1`/`read` selection, `--echo` partial-write/flush handling (`_echo_chunk`), failed-stdout descriptor silencing (`_silence_failed_stdout`), shutdown exit-compression orchestration, and exit code mapping (`0`, `1`, `2`, `130`).
   - `rotation.py`: Canonical ASCII log discovery (`_log_files`), oldest-first retention pruning (`_prune`), daily/size file opening and rollback (`_open_file`), and the main `copy_stream` loop (`CHUNK_SIZE = 64 * 1024`).
   - `compression.py`: Deferred Zstandard exit compression (`compress_old_logs`, `_compress_file`) using stdlib `compression.zstd`.
 - **Tests (`tests/`)**:
   - `test_rotation.py`: Binary passthrough, size/midnight rotation, restart appending, retention across days, CLI size parsing, and `--echo` behavior.
   - `test_compression.py`: `--compress-after` thresholds (`0` to disable), `.log.zst` preservation, restart sequence reservation, atomic temp-file cleanup on failure, and exit-lifecycle hooks.
-  - `test_review.py`: Edge cases and regression tests—persist-before-echo on stdout failure, partial stdout writes, primary-exception preservation when shutdown compression fails, overflowing sizes, non-ASCII sequence names, symlink rejection, broken stdout shutdown suppression, and Windows open-handle retention rollback.
+  - `test_review.py`: Edge cases and regression tests—persist-before-echo on stdout failure, partial stdout writes, primary-exception preservation when shutdown compression fails, overflowing sizes, non-ASCII sequence names, symlink rejection, broken stdout shutdown suppression, Windows open-handle retention rollback, and missing/TTY `sys.stdin` rejection.
 
 ## Execution Flow
 
-1. **CLI parsing (`cli.py`)**: Typer validates `output` (`file_okay=False`), `max_size` (`_parse_size`, `>= 1`), `max_files` (`>= 1`), and `compress_after` (`>= 0`) before creating `output`.
+1. **CLI parsing and stdin check (`cli.py`)**: Typer validates `output` (`file_okay=False`), `max_size` (`_parse_size`, `>= 1`), `max_files` (`>= 1`), and `compress_after` (`>= 0`); `main()` then rejects `sys.stdin is None` (exit `1`) and `sys.stdin.isatty()` (exit `2`) before creating `output`, pruning, or running exit compression.
 2. **Streaming (`rotation.py:copy_stream`)**:
    - Creates `output` if missing and runs initial `_prune` on existing managed files.
    - Loops reading available bytes via `stdin.read1(CHUNK_SIZE)` (falling back to `stdin.read`).

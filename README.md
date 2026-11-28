@@ -84,6 +84,7 @@ your-command | uv run logto-file logs --compress-after 0
 
 ### Streaming, Rotation, and Echo
 
+- `logto-file` checks `sys.stdin.isatty()` and refuses interactive terminal input with exit code `2` before creating `OUTPUT` or touching existing logs, while still accepting piped or redirected stdin (such as `< input.txt` or `< NUL`).
 - Input bytes are copied verbatim from stdin without text decoding or newline conversion. `logto-file` reads available pipe data (`read1`, up to 64 KiB) and writes immediately with unbuffered file I/O (`buffering=0`).
 - Rotation is lazy and triggers only when bytes arrive—either when the local calendar day changes or when the active file reaches `--max-size`. An empty or idle pipe does not create empty log files, though startup still ensures `OUTPUT` exists and enforces retention on existing managed files.
 - Size boundaries are strict byte limits and may split lines or multibyte UTF-8 characters across files. Concatenating retained files in chronological order (after decompressing `.log.zst` files) reproduces the retained byte stream.
@@ -107,7 +108,7 @@ your-command | uv run logto-file logs --compress-after 0
 | --- | --- |
 | `0` | Completed normally (stdin reached EOF and exit compression, if enabled, succeeded). |
 | `1` | Runtime I/O error (log write, retention deletion, `--echo` write, or exit compression failure). |
-| `2` | Invalid CLI arguments or options (validated before creating `OUTPUT`). |
+| `2` | Invalid CLI arguments, options, or interactive terminal stdin (validated before creating `OUTPUT`). |
 | `130` | Interrupted by `Ctrl+C` (`KeyboardInterrupt`). |
 
 If exit compression fails after a streaming error or `Ctrl+C`, the compression error is printed to stderr while preserving the primary exit code (`1` or `130`).

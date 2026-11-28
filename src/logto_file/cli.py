@@ -86,6 +86,14 @@ def main(
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     """Write stdin to dated logs in OUTPUT, rotating daily or at the size limit."""
 
+    if sys.stdin is None:
+        typer.echo('Error: Standard input is not available.', err=True)
+        raise typer.Exit(code=1)
+
+    if sys.stdin.isatty():
+        typer.echo('Error: Stdin must be piped or redirected; refusing to read from a terminal.', err=True)
+        raise typer.Exit(code=2)
+
     try:
         # read1 returns available pipe data without waiting for a full chunk.
         stdin = sys.stdin.buffer
