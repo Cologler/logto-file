@@ -246,3 +246,38 @@ def test_no_compress_overrides_threshold_and_preserves_echo_and_retention(tmp_pa
     assert len(files) == 3
     assert all(path.suffix == '.log' for path in files)
     assert b''.join(path.read_bytes() for path in files) == data[3:]
+
+
+def test_compresses_oldest_first_and_stops_on_error(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    oldest = _write_log(tmp_path, 1, b'oldest', day=date(2026, 11, 26))
+    failing = _write_log(tmp_path, 1, b'failing', day=DAY)
+    later = _write_log(tmp_path, 2, b'later', day=DAY)
+    newest = _write_log(tmp_path, 3, b'newest', day=DAY)
+    real_copyfileobj = compression.shutil.copyfileobj
+    order: list[str] = []
+
+    def copy_or_fail(source: BinaryIO, destination: BinaryIO, length: int) -> None:
+        name = Path(str(source.name)).name
+        order.append(name)
+
+        if name == failing.name:
+            destination.write(b'partial')
+            raise OSError('compression failed')
+
+        real_copyfileobj(source, destination, length)
+
+    monkeypatch.setattr(compression.shutil, 'copyfileobj', copy_or_fail)
+
+    with pytest.raises(OSError, match='compression failed'):
+        compression.compress_old_logs(tmp_path, 1)
+
+    assert order == [oldest.name, failing.name]
+    archive = oldest.with_suffix('.log.zst')
+    assert _read_log(archive) == b'oldest'
+    assert failing.read_bytes() == b'failing'
+    assert later.read_bytes() == b'later'
+    assert newest.read_bytes() == b'newest'
+    assert sorted(tmp_path.iterdir()) == [archive, failing, later, newest]

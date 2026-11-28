@@ -41,9 +41,9 @@ def compress_old_logs(directory: Path, compress_after: int) -> None:
     if compress_after < 1:
         raise ValueError('compress_after must be positive.')
 
-    files = sorted(_log_files(directory), reverse=True)
+    files = sorted(_log_files(directory))
 
-    for _, _, path in files[compress_after:]:
+    for _, _, path in files[:-compress_after]:
         if path.suffix == '.zst':
             continue
 
