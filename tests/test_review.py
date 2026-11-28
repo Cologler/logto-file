@@ -10,7 +10,9 @@ import typer
 from typer.testing import CliRunner
 
 from logto_file import cli
-from logto_file.rotation import copy_stream
+from logto_file.storage import OutputDir
+from logto_file.stream import BlockStreamReader, StreamBlock, copy_stream
+from logto_file.writers import LogFileWriter
 
 DAY = date(2026, 11, 27)
 
@@ -67,14 +69,18 @@ def test_shutdown_failure_does_not_hide_stream_failure(
         stream_failure: type[BaseException],
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
 
-    def stream(*args: object, **kwargs: object) -> None:
-        raise stream_failure('primary stream failure')
+    class FailingReader:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return
+
+        def read(self) -> list[StreamBlock]:
+            raise stream_failure('primary stream failure')
 
     def compress(*args: object, **kwargs: object) -> None:
         raise OSError('secondary compression failure')
 
-    monkeypatch.setattr(cli, 'copy_stream', stream)
-    monkeypatch.setattr(cli, 'compress_old_logs', compress)
+    monkeypatch.setattr(cli, 'BlockStreamReader', FailingReader)
+    monkeypatch.setattr(OutputDir, 'compress_old_logs', compress)
     result = CliRunner().invoke(cli.app, [str(tmp_path)], input=b'data')
     assert result.exit_code == (1 if stream_failure is OSError else 130)
     assert 'secondary compression failure' in result.stderr
@@ -94,7 +100,10 @@ def test_overflowing_size_reports_a_usage_error(tmp_path: Path, size: str) -> No
 def test_noncanonical_sequence_names_are_not_deleted(tmp_path: Path) -> None:
     unrelated = tmp_path / '2026-11-27.00000\u0661.log'
     unrelated.write_bytes(b'keep this file')
-    copy_stream(BytesIO(b'new').read1, tmp_path, 1024, 1, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(b'new').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1), 1024, lambda: DAY)],
+    )
     assert unrelated.read_bytes() == b'keep this file'
     assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'new'
 
@@ -112,7 +121,10 @@ def test_log_symlink_cannot_modify_a_file_outside_output(tmp_path: Path) -> None
         pytest.skip(f'Symlink creation unavailable: {error}')
 
     with pytest.raises(FileExistsError):
-        copy_stream(BytesIO(b'new').read1, output, 1024, 1, lambda: DAY)
+        copy_stream(
+            BlockStreamReader(BytesIO(b'new').read1),
+            [LogFileWriter(OutputDir(output, max_files=1), 1024, lambda: DAY)],
+        )
 
     assert outside.read_bytes() == b'protected'
 
@@ -148,7 +160,10 @@ def test_retention_failure_does_not_leave_a_new_empty_file(tmp_path: Path) -> No
     original.write_bytes(b'old')
 
     with original.open('rb'), pytest.raises(PermissionError):
-        copy_stream(BytesIO(b'new').read1, tmp_path, 3, 1, lambda: DAY)
+        copy_stream(
+            BlockStreamReader(BytesIO(b'new').read1),
+            [LogFileWriter(OutputDir(tmp_path, max_files=1), 3, lambda: DAY)],
+        )
 
     assert sorted(tmp_path.iterdir()) == [original]
     assert original.read_bytes() == b'old'

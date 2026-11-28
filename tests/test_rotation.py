@@ -6,7 +6,9 @@ import pytest
 from typer.testing import CliRunner
 
 from logto_file.cli import app
-from logto_file.rotation import copy_stream
+from logto_file.storage import OutputDir
+from logto_file.stream import BlockStreamReader, copy_stream
+from logto_file.writers import LogFileWriter
 
 DAY = date(2026, 11, 27)
 
@@ -14,12 +16,18 @@ DAY = date(2026, 11, 27)
 def test_preserves_binary_input_and_creates_directory(tmp_path: Path) -> None:
     data = b'first\r\n\x00\xff' + 'Unicode: 中文'.encode() + b'\nlast'
     output = tmp_path / 'nested' / 'logs'
-    copy_stream(BytesIO(data).read1, output, 1024, 1000, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(data).read1),
+        [LogFileWriter(OutputDir(output, max_files=1000), 1024, lambda: DAY)],
+    )
     assert (output / '2026-11-27.000001.log').read_bytes() == data
 
 
 def test_size_rotation_and_exact_boundary(tmp_path: Path) -> None:
-    copy_stream(BytesIO(b'abcdefghij').read1, tmp_path, 5, 1000, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(b'abcdefghij').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
+    )
     assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'abcde'
     assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'fghij'
     assert len(list(tmp_path.iterdir())) == 2
@@ -30,7 +38,10 @@ def test_retention_counts_current_file_and_preserves_other_files(tmp_path: Path)
     unrelated.write_bytes(b'keep')
     malformed = tmp_path / '2026-99-99.000001.log'
     malformed.write_bytes(b'keep')
-    copy_stream(BytesIO(b'abcdefghij').read1, tmp_path, 2, 3, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(b'abcdefghij').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=3), 2, lambda: DAY)],
+    )
     assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'ef'
     assert (tmp_path / '2026-11-27.000004.log').read_bytes() == b'gh'
     assert (tmp_path / '2026-11-27.000005.log').read_bytes() == b'ij'
@@ -40,7 +51,10 @@ def test_retention_counts_current_file_and_preserves_other_files(tmp_path: Path)
 
 
 def test_max_files_one_keeps_only_current_file(tmp_path: Path) -> None:
-    copy_stream(BytesIO(b'abcdefg').read1, tmp_path, 3, 1, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(b'abcdefg').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1), 3, lambda: DAY)],
+    )
     assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'g'
     assert len(list(tmp_path.iterdir())) == 1
 
@@ -48,7 +62,10 @@ def test_max_files_one_keeps_only_current_file(tmp_path: Path) -> None:
 def test_midnight_rotates_before_next_input(tmp_path: Path) -> None:
     days = iter([DAY, date(2026, 11, 28)])
     chunks = iter([b'before midnight\n', b'after midnight\n', b''])
-    copy_stream(lambda _: next(chunks), tmp_path, 1024, 1000, lambda: next(days))
+    copy_stream(
+        BlockStreamReader(lambda _: next(chunks)),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024, lambda: next(days))],
+    )
     assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'before midnight\n'
     assert (tmp_path / '2026-11-28.000001.log').read_bytes() == b'after midnight\n'
 
@@ -58,7 +75,10 @@ def test_restart_appends_to_latest_current_day_file(tmp_path: Path) -> None:
     older.write_bytes(b'older')
     current = tmp_path / '2026-11-27.000002.log'
     current.write_bytes(b'abc')
-    copy_stream(BytesIO(b'def').read1, tmp_path, 5, 1000, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(b'def').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
+    )
     assert older.read_bytes() == b'older'
     assert current.read_bytes() == b'abcde'
     assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'f'
@@ -67,7 +87,10 @@ def test_restart_appends_to_latest_current_day_file(tmp_path: Path) -> None:
 def test_restart_on_new_day_creates_new_file(tmp_path: Path) -> None:
     previous = tmp_path / '2026-11-27.000001.log'
     previous.write_bytes(b'old')
-    copy_stream(BytesIO(b'new').read1, tmp_path, 1024, 1000, lambda: date(2026, 11, 28))
+    copy_stream(
+        BlockStreamReader(BytesIO(b'new').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024, lambda: date(2026, 11, 28))],
+    )
     assert previous.read_bytes() == b'old'
     assert (tmp_path / '2026-11-28.000001.log').read_bytes() == b'new'
 
@@ -77,7 +100,10 @@ def test_retention_applies_across_days_on_restart(tmp_path: Path) -> None:
     older.write_bytes(b'oldest')
     newer = tmp_path / '2026-11-26.000001.log'
     newer.write_bytes(b'newer')
-    copy_stream(BytesIO(b'current').read1, tmp_path, 1024, 2, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO(b'current').read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=2), 1024, lambda: DAY)],
+    )
     assert not older.exists()
     assert newer.read_bytes() == b'newer'
     assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'current'
@@ -88,7 +114,7 @@ def test_invalid_limits_do_not_create_directory(tmp_path: Path, max_size: int, m
     output = tmp_path / 'logs'
 
     with pytest.raises(ValueError, match='must be positive'):
-        copy_stream(BytesIO(b'data').read1, output, max_size, max_files)
+        LogFileWriter(OutputDir(output, max_files=max_files), max_size)
 
     assert not output.exists()
 
@@ -108,13 +134,31 @@ def test_writes_received_chunks_before_reading_more(tmp_path: Path) -> None:
         expected += chunk
         return chunk
 
-    copy_stream(read_chunk, tmp_path, 1024, 1000, lambda: DAY)
+    copy_stream(BlockStreamReader(read_chunk), [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024, lambda: DAY)])
     assert current.read_bytes() == b'firstsecond'
 
 
 def test_empty_input_does_not_create_log_file(tmp_path: Path) -> None:
-    copy_stream(BytesIO().read1, tmp_path, 1024, 1000, lambda: DAY)
+    copy_stream(
+        BlockStreamReader(BytesIO().read1),
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024, lambda: DAY)],
+    )
     assert not list(tmp_path.iterdir())
+
+
+def test_first_write_prunes_only_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    output_dir = OutputDir(tmp_path, max_files=10)
+    real_prune = output_dir.prune_log_files
+    calls = 0
+
+    def spy_prune(current: Path | None = None) -> None:
+        nonlocal calls
+        calls += 1
+        real_prune(current=current)
+
+    monkeypatch.setattr(output_dir, 'prune_log_files', spy_prune)
+    copy_stream(BlockStreamReader(BytesIO(b'hello').read1), [LogFileWriter(output_dir, 1024, lambda: DAY)])
+    assert calls == 1
 
 
 def test_cli_uses_binary_stdin(tmp_path: Path) -> None:

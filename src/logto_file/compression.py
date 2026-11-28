@@ -3,10 +3,11 @@ from compression import zstd
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .rotation import CHUNK_SIZE, _cleanup_compressed_duplicates, _log_files
+_COPY_BUFFER_SIZE = 64 * 1024
 
 
-def _compress_file(source: Path) -> None:
+def compress_file(source: Path) -> None:
+    """Atomically compress source to <source>.zst and unlink source only after publishing."""
     destination = source.with_suffix('.log.zst')
 
     if not destination.is_symlink() and destination.is_file():
@@ -25,7 +26,7 @@ def _compress_file(source: Path) -> None:
             temporary = Path(raw.name)
 
             with source.open('rb') as original, zstd.open(raw, 'wb') as compressed:
-                shutil.copyfileobj(original, compressed, CHUNK_SIZE)
+                shutil.copyfileobj(original, compressed, _COPY_BUFFER_SIZE)
 
         if not destination.is_symlink() and destination.is_file():
             source.unlink()
@@ -41,21 +42,3 @@ def _compress_file(source: Path) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-
-
-def compress_old_logs(directory: Path, compress_after: int) -> None:
-    """Compress older retained logs only after streaming has finished."""
-
-    if compress_after < 0:
-        raise ValueError('compress_after must be non-negative.')
-
-    if compress_after == 0:
-        return
-
-    files = sorted(_cleanup_compressed_duplicates(_log_files(directory)))
-
-    for entry in files[:-compress_after]:
-        if entry.is_compressed:
-            continue
-
-        _compress_file(entry.path)
