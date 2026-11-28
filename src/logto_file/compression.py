@@ -51,8 +51,8 @@ def compress_old_logs(directory: Path, compress_after: int) -> None:
 
     files = sorted(_cleanup_compressed_duplicates(_log_files(directory)))
 
-    for _, _, path in files[:-compress_after]:
-        if path.suffix == '.zst':
+    for entry in files[:-compress_after]:
+        if entry.is_compressed:
             continue
 
-        _compress_file(path)
+        _compress_file(entry.path)

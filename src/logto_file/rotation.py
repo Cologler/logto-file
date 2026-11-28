@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import BinaryIO
@@ -7,9 +8,20 @@ from typing import BinaryIO
 CHUNK_SIZE = 64 * 1024
 
 
-def _log_files(directory: Path) -> list[tuple[date, int, Path]]:
+@dataclass(frozen=True, order=True, slots=True)
+class _LogFile:
+    day: date
+    index: int
+    path: Path
+
+    @property
+    def is_compressed(self) -> bool:
+        return self.path.suffix == '.zst'
+
+
+def _log_files(directory: Path) -> list[_LogFile]:
     pattern = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log(?:\.zst)?', re.ASCII)
-    files: list[tuple[date, int, Path]] = []
+    files: list[_LogFile] = []
 
     for path in directory.iterdir():
         match = pattern.fullmatch(path.name)
@@ -25,24 +37,22 @@ def _log_files(directory: Path) -> list[tuple[date, int, Path]]:
         index = int(match[2])
 
         if index > 0:
-            files.append((log_day, index, path))
+            files.append(_LogFile(log_day, index, path))
 
     return files
 
 
-def _cleanup_compressed_duplicates(files: list[tuple[date, int, Path]]) -> list[tuple[date, int, Path]]:
-    compressed_keys = {(day, index) for day, index, path in files if path.suffix == '.zst'}
+def _cleanup_compressed_duplicates(files: list[_LogFile]) -> list[_LogFile]:
+    compressed_keys = {(entry.day, entry.index) for entry in files if entry.is_compressed}
 
     if not compressed_keys:
         return files
 
-    retained: list[tuple[date, int, Path]] = []
+    retained: list[_LogFile] = []
 
     for entry in sorted(files):
-        day, index, path = entry
-
-        if path.suffix == '.log' and (day, index) in compressed_keys:
-            path.unlink()
+        if not entry.is_compressed and (entry.day, entry.index) in compressed_keys:
+            entry.path.unlink()
             continue
 
         retained.append(entry)
@@ -50,12 +60,12 @@ def _cleanup_compressed_duplicates(files: list[tuple[date, int, Path]]) -> list[
     return retained
 
 
-def _prune(files: list[tuple[date, int, Path]], max_files: int, current: Path | None = None) -> None:
-    candidates = sorted(entry for entry in files if entry[2] != current)
+def _prune(files: list[_LogFile], max_files: int, current: Path | None = None) -> None:
+    candidates = sorted(entry for entry in files if entry.path != current)
 
     # Always retain the open file, including when the local clock moves backward.
-    for _, _, path in candidates[: max(0, len(files) - max_files)]:
-        path.unlink()
+    for entry in candidates[: max(0, len(files) - max_files)]:
+        entry.path.unlink()
 
 
 def _open_file(
@@ -65,25 +75,26 @@ def _open_file(
         max_files: int,
     ) -> tuple[BinaryIO, int]:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     files = _cleanup_compressed_duplicates(_log_files(directory))
-    daily_files = sorted(entry for entry in files if entry[0] == day)
+    daily_files = sorted(entry for entry in files if entry.day == day)
     index = 1
     size = 0
 
     if daily_files:
-        _, index, path = daily_files[-1]
-        size = path.stat().st_size
+        latest = daily_files[-1]
+        index = latest.index
+        size = latest.path.stat().st_size
 
         # Compressed sequences remain reserved and are never reopened for appending.
-        if path.suffix == '.zst' or size >= max_size:
+        if latest.is_compressed or size >= max_size:
             index += 1
             size = 0
 
     path = directory / f'{day.isoformat()}.{index:06d}.log'
 
-    existing = any(entry[2] == path for entry in files)
+    existing = any(entry.path == path for entry in files)
 
     if not existing:
-        files.append((day, index, path))
+        files.append(_LogFile(day, index, path))
 
     # Exclusive creation refuses occupied names that discovery did not recognize,
     # including symlinks that would redirect writes outside the log directory.
