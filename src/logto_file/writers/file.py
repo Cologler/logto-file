@@ -131,7 +131,9 @@ class LogFileWriter:
             offset = 0
 
             while offset < len(view):
-                written = stream.write(view[offset:])
+                # Release the slice even when write() raises, or clearing _outbox later fails with BufferError.
+                with view[offset:] as remaining:
+                    written = stream.write(remaining)
 
                 if written is None or written <= 0:
                     raise OSError('Unable to write input to the output file.')
@@ -205,7 +207,7 @@ class LogFileWriter:
             try:
                 self.close(flush=False)
             except OSError as close_error:
-                error.add_note(str(close_error))
+                _record_close_error(error, close_error)
 
             raise
 
@@ -223,7 +225,7 @@ class LogFileWriter:
                 self._commit_pending()
                 self._flush()
             except OSError as error:
-                close_error = error
+                close_error = _record_close_error(close_error, error)
 
         self._pending_line.clear()
         self._outbox.clear()
