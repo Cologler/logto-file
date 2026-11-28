@@ -1,14 +1,17 @@
 import os
 import sys
+from collections.abc import Callable
 from io import BufferedIOBase
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from humanfriendly import InvalidSize, parse_size
+from rich.console import Console
 
 from .compression import compress_old_logs
 from .rotation import copy_stream
+from .timestamp import TimestampStream, echo_segments
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -83,6 +86,10 @@ def main(
                 help='Keep this many newest logs uncompressed; compress older logs on exit. Use 0 to disable compression.',
             ),
         ] = 10,
+        timestamp: Annotated[
+            bool,
+            typer.Option('--timestamp', help='Prefix each line with a local [HH:MM:SS.mmm] timestamp.'),
+        ] = False,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     """Write stdin to dated logs in OUTPUT, rotating daily or at the size limit."""
 
@@ -98,11 +105,30 @@ def main(
         # read1 returns available pipe data without waiting for a full chunk.
         stdin = sys.stdin.buffer
         read_input = stdin.read1 if isinstance(stdin, BufferedIOBase) else stdin.read
+        read_chunk = read_input
+        on_chunk: Callable[[bytes], None] | None = _echo_chunk if echo else None
+
+        if timestamp:
+            timestamped = TimestampStream(read_input, capture_segments=echo)
+            read_chunk = timestamped.read
+
+            if echo:
+                console = Console(file=sys.stdout, highlight=False, markup=False)
+
+                def echo_timestamped(_: bytes) -> None:
+
+                    try:
+                        echo_segments(timestamped.take_segments(), console, _echo_chunk)
+                    except OSError:
+                        _silence_failed_stdout()
+                        raise
+
+                on_chunk = echo_timestamped
 
         stream_failed = False
 
         try:
-            copy_stream(read_input, output, max_size, max_files, on_chunk=_echo_chunk if echo else None)
+            copy_stream(read_chunk, output, max_size, max_files, on_chunk=on_chunk)
         except BaseException:
             # Preserve the primary failure even if optional shutdown work also fails.
             stream_failed = True

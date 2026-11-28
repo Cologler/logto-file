@@ -6,6 +6,7 @@ A CLI that copies piped stdin to daily- and size-rotated log files without alter
 - **Daily and size rotation**: rotates on a new local calendar day or when the active file reaches `--max-size`.
 - **Bounded retention**: enforces `--max-files` across all managed `.log` and `.log.zst` files from all runs and dates.
 - **Live tee (`--echo`)**: mirrors each chunk to stdout after persisting it to disk.
+- **Line timestamps (`--timestamp`)**: prefixes each line with a local `[HH:MM:SS.mmm] ` timestamp (plain text on disk, Rich-colored in `--echo` on color terminals).
 - **Deferred compression**: compresses older retained logs into individual `.log.zst` archives after streaming ends.
 
 ## Requirements & Installation
@@ -55,6 +56,9 @@ your-command | uv run logto-file logs --max-size 10MiB --max-files 1000
 # Mirror stdin bytes to stdout after persisting each chunk to disk
 your-command | uv run logto-file logs --echo
 
+# Prefix each line with [HH:MM:SS.mmm] on disk and color the timestamp in --echo
+your-command | uv run logto-file logs --timestamp --echo
+
 # Keep the newest 10 files uncompressed and compress older ones on exit
 your-command | uv run logto-file logs --compress-after 10 --max-files 1000
 
@@ -72,6 +76,7 @@ your-command | uv run logto-file logs --compress-after 0
 | `--max-size SIZE` | `10MiB` | Rotate at this byte limit. Accepts `humanfriendly` sizes: plain byte counts (`1000`), decimal units using powers of 1000 (`10MB` = 10,000,000 bytes, `1.5GB`), or binary units using powers of 1024 (`10MiB` = 10,485,760 bytes, `1KiB` = 1,024 bytes). Must be at least 1 byte. |
 | `--max-files INT` | `1000` | Maximum managed log files retained, including the active file and `.log.zst` archives. Must be at least 1. |
 | `--echo` | `off` | Also write each received chunk to stdout (flushed immediately) after writing it to disk. |
+| `--timestamp` | `off` | Prefix each LF-delimited line with a local `[HH:MM:SS.mmm] ` timestamp on disk, and color the timestamp with Rich in `--echo` when stdout supports color. |
 | `--compress-after INT` | `10` | Keep the newest `N` managed logs uncompressed and compress older `.log` files to `.log.zst` after streaming stops. Use `0` to disable exit compression; must be at least 0. |
 
 ## Behavior
@@ -89,6 +94,7 @@ your-command | uv run logto-file logs --compress-after 0
 - Rotation is lazy and triggers only when bytes arrive—either when the local calendar day changes or when the active file reaches `--max-size`. An empty or idle pipe does not create empty log files, though startup still ensures `OUTPUT` exists and enforces retention on existing managed files.
 - Size boundaries are strict byte limits and may split lines or multibyte UTF-8 characters across files. Concatenating retained files in chronological order (after decompressing `.log.zst` files) reproduces the retained byte stream.
 - With `--echo`, each chunk is persisted to disk before it is written to stdout (retrying partial writes) and flushed immediately. An echo failure exits with code `1` without discarding the chunk already written to disk and without emitting a Python shutdown traceback.
+- With `--timestamp`, each line (split strictly on LF `\n`, preserving bare `\r`, binary bytes, and literal `[...]` text verbatim) is prefixed with a local `[HH:MM:SS.mmm] ` timestamp as bytes arrive. Log files always receive plain ASCII timestamps; `--echo` styles only the timestamp prefix using Rich when stdout is a color terminal (and omits ANSI escape sequences when redirected or when `NO_COLOR` is set).
 
 ### Retention
 

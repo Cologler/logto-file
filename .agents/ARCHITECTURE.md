@@ -6,23 +6,25 @@
   - Console script `logto-file = "logto_file.cli:app"` (`pyproject.toml`)
   - Package runner `src/logto_file/__main__.py` (`python -m logto_file`)
 - **Modules (`src/logto_file/`)**:
-  - `cli.py`: Typer CLI definition (`app`, `main`), `--max-size` validation via `humanfriendly.parse_size`, missing/TTY `sys.stdin` rejection before side effects, binary `read1`/`read` selection, `--echo` partial-write/flush handling (`_echo_chunk`), failed-stdout descriptor silencing (`_silence_failed_stdout`), shutdown exit-compression orchestration, and exit code mapping (`0`, `1`, `2`, `130`).
+  - `cli.py`: Typer CLI definition (`app`, `main`), `--max-size` validation via `humanfriendly.parse_size`, missing/TTY `sys.stdin` rejection before side effects, binary `read1`/`read` selection, `--timestamp` stream/echo wrapping, `--echo` partial-write/flush handling (`_echo_chunk`), failed-stdout descriptor silencing (`_silence_failed_stdout`), shutdown exit-compression orchestration, and exit code mapping (`0`, `1`, `2`, `130`).
   - `rotation.py`: Canonical ASCII log discovery (`_log_files`), oldest-first retention pruning (`_prune`), daily/size file opening and rollback (`_open_file`), and the main `copy_stream` loop (`CHUNK_SIZE = 64 * 1024`).
+  - `timestamp.py`: LF-delimited line timestamping (`TimestampStream`, `format_timestamp`, `LineSegment`) and Rich-styled echo rendering (`echo_segments`).
   - `compression.py`: Deferred Zstandard exit compression (`compress_old_logs`, `_compress_file`) using stdlib `compression.zstd`.
 - **Tests (`tests/`)**:
   - `test_rotation.py`: Binary passthrough, size/midnight rotation, restart appending, retention across days, CLI size parsing, and `--echo` behavior.
   - `test_compression.py`: `--compress-after` thresholds (`0` to disable), `.log.zst` preservation, restart sequence reservation, atomic temp-file cleanup on failure, and exit-lifecycle hooks.
+  - `test_timestamp.py`: Microsecond-floor formatting, partial/binary/bare-`\r` stream splitting, Rich TTY/non-TTY/`NO_COLOR`/legacy-Windows echo rendering, and `--timestamp` CLI integration with `--echo`, rotation, and compression.
   - `test_review.py`: Edge cases and regression tests—persist-before-echo on stdout failure, partial stdout writes, primary-exception preservation when shutdown compression fails, overflowing sizes, non-ASCII sequence names, symlink rejection, broken stdout shutdown suppression, Windows open-handle retention rollback, and missing/TTY `sys.stdin` rejection.
 
 ## Execution Flow
 
 1. **CLI parsing and stdin check (`cli.py`)**: Typer validates `output` (`file_okay=False`), `max_size` (`_parse_size`, `>= 1`), `max_files` (`>= 1`), and `compress_after` (`>= 0`); `main()` then rejects `sys.stdin is None` (exit `1`) and `sys.stdin.isatty()` (exit `2`) before creating `output`, pruning, or running exit compression.
-2. **Streaming (`rotation.py:copy_stream`)**:
+2. **Streaming (`rotation.py:copy_stream`, optionally wrapped by `timestamp.py:TimestampStream`)**:
    - Creates `output` if missing and runs initial `_prune` on existing managed files.
-   - Loops reading available bytes via `stdin.read1(CHUNK_SIZE)` (falling back to `stdin.read`).
+   - Loops reading available bytes via `stdin.read1(CHUNK_SIZE)` (falling back to `stdin.read`). When `--timestamp` is enabled, `TimestampStream.read` splits each chunk on `b'\n'` and prepends plain `[HH:MM:SS.mmm] ` at line starts while buffering `LineSegment`s for `--echo`.
    - Lazily opens or rotates files only when non-empty bytes arrive and either `stream is None`, `today() != active_day`, or `size >= max_size`.
    - Writes chunks using unbuffered binary I/O (`buffering=0`), slicing across `max_size` boundaries as needed.
-   - Calls `on_chunk(chunk)` (`_echo_chunk`) only after the entire chunk is persisted to disk.
+   - Calls `on_chunk(chunk)` (`_echo_chunk`, or `echo_segments` via `_echo_chunk` when both `--timestamp` and `--echo` are set) only after the entire chunk is persisted to disk.
 3. **Shutdown (`cli.py:main` `finally` block)**:
    - `copy_stream` closes any open log stream in its own `finally`.
    - If `compress_after > 0` and `output.is_dir()`, `compress_old_logs(output, compress_after)` runs after streaming stops.
@@ -41,4 +43,4 @@
 
 - **`read1` + unbuffered file writes**: Using `BufferedIOBase.read1` avoids waiting to fill 64 KiB on low-volume streams, and `buffering=0` makes each chunk visible to tailing readers immediately.
 - **Exit-only compression**: Deferring compression until after `copy_stream` exits avoids CPU overhead and partial-frame complexity while piping live output, ensuring only closed, inactive files are compressed.
-- **Stdlib `compression.zstd`**: Leveraging Python 3.14's built-in Zstandard support keeps runtime dependencies minimal (`typer` and `humanfriendly` only).
+- **Stdlib `compression.zstd` + explicit `rich` dependency**: Leveraging Python 3.14's built-in Zstandard support keeps compression dependencies out of the graph, while `rich` is declared explicitly alongside `typer` and `humanfriendly` to render terminal-aware `--timestamp --echo` styling (`Style.render` / `Console`) without parsing or altering body bytes.
