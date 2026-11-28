@@ -1,6 +1,7 @@
 from compression import zstd
 from datetime import date
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -111,31 +112,16 @@ def test_open_log_file_only_opens_file_without_cleanup_or_pruning(tmp_path: Path
     with zstd.open(archive, 'wb') as stream:
         stream.write(b'archive')
 
-    opened = OutputDir(tmp_path).open_log_file(DAY, max_size=1024)
+    opened = OutputDir(tmp_path).open_log_file(DAY)
 
     try:
         assert isinstance(opened, OpenedLogFile)
         assert opened.path == tmp_path / '2026-11-27.000002.log'
-        assert opened.size == 0
-        assert opened.is_new is True
     finally:
         opened.stream.close()
 
     assert duplicate.read_bytes() == b'dup'
     assert archive.exists()
-
-
-@pytest.mark.parametrize('max_size', [0, -1])
-def test_open_log_file_rejects_non_positive_size_without_creating_directory(
-        tmp_path: Path,
-        max_size: int,
-    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
-    output = tmp_path / 'missing'
-
-    with pytest.raises(ValueError, match='must be positive'):
-        OutputDir(output).open_log_file(DAY, max_size=max_size)
-
-    assert not output.exists()
 
 
 def test_open_log_file_refuses_symlink_target_outside_directory(tmp_path: Path) -> None:
@@ -151,22 +137,58 @@ def test_open_log_file_refuses_symlink_target_outside_directory(tmp_path: Path) 
         pytest.skip(f'Symlink creation unavailable: {error}')
 
     with pytest.raises(FileExistsError):
-        OutputDir(output).open_log_file(DAY, max_size=1024)
+        OutputDir(output).open_log_file(DAY)
 
     assert outside.read_bytes() == b'protected'
 
 
-def test_open_log_file_create_new_skips_underfull_latest_file(tmp_path: Path) -> None:
+def test_open_log_file_creates_next_sequence(tmp_path: Path) -> None:
     existing = tmp_path / '2026-11-27.000001.log'
     existing.write_bytes(b'1234567\n')
 
-    opened = OutputDir(tmp_path).open_log_file(DAY, max_size=1024, create_new=True)
+    opened = OutputDir(tmp_path).open_log_file(DAY)
 
     try:
         assert opened.path == tmp_path / '2026-11-27.000002.log'
-        assert opened.size == 0
-        assert opened.is_new is True
     finally:
         opened.stream.close()
 
     assert existing.read_bytes() == b'1234567\n'
+
+
+def test_open_log_file_retries_after_sequence_collision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    competing = tmp_path / '2026-11-27.000001.log'
+    real_open = Path.open
+
+    def open_with_collision(path: Path, mode: str, *, buffering: int) -> BinaryIO:
+        assert mode == 'xb'
+
+        if path == competing and not competing.exists():
+            with real_open(competing, 'xb') as stream:
+                stream.write(b'other writer')
+
+        return real_open(path, mode, buffering=buffering)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(Path, 'open', open_with_collision)
+        opened = OutputDir(tmp_path).open_log_file(DAY)
+
+    with opened.stream:
+        assert opened.path == tmp_path / '2026-11-27.000002.log'
+
+    assert competing.read_bytes() == b'other writer'
+
+
+def test_open_log_file_retries_at_most_10_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = 0
+
+    def occupied(path: Path, mode: str, *, buffering: int) -> BinaryIO:
+        nonlocal attempts
+        attempts += 1
+        raise FileExistsError(path)
+
+    with monkeypatch.context() as patches, pytest.raises(FileExistsError):
+        patches.setattr(Path, 'open', occupied)
+        OutputDir(tmp_path).open_log_file(DAY)
+
+    assert attempts == 11

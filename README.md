@@ -84,7 +84,7 @@ your-command | uv run logto-file logs --compress-after 0
 ### File Naming and Restart
 
 - Managed files use canonical ASCII names in the form `YYYY-MM-DD.NNNNNN.log` (or `.log.zst` once compressed), using the local calendar date and 1-based sequence numbers zero-padded to at least 6 digits (expanding naturally past 6 digits when needed).
-- On restart, `logto-file` appends to today's highest-sequence file only if it is an uncompressed `.log` strictly smaller than `--max-size`; otherwise it opens the next sequence number. Existing `.log.zst` sequences are never reopened or reused.
+- Each run opens a new log on its first input and at each rotation. The new sequence follows the day's highest existing sequence, including compressed logs. If another writer claims the selected sequence, creation retries up to 10 times.
 - Only regular files matching canonical ASCII log names are managed. Unrelated files, invalid calendar dates, non-ASCII digits, and symlinks are ignored. New sequence files are opened with exclusive creation (`xb`) so an occupied unrecognized name (such as a symlink) fails rather than being followed or overwritten.
 
 ### Streaming, Rotation, and Echo

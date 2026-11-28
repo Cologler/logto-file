@@ -74,14 +74,8 @@ def test_log_write_failure_stops_log_writes(
     real_open = OutputDir.open_log_file
     write_calls = 0
 
-    def open_failing_log(
-            output: OutputDir,
-            day: date,
-            max_size: int,
-            *,
-            create_new: bool = False,
-        ) -> OpenedLogFile:  # fmt: skip  # Preserve the project's multiline parameter indentation.
-        opened = real_open(output, day, max_size, create_new=create_new)
+    def open_failing_log(output: OutputDir, day: date) -> OpenedLogFile:
+        opened = real_open(output, day)
         real_write = opened.stream.write
 
         def write(data: Buffer, /) -> int:

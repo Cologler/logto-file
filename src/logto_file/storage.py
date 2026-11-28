@@ -2,11 +2,13 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from stat import S_ISREG
 from typing import BinaryIO
 
 from .compression import compress_file
 
 _LOG_FILE_PATTERN = re.compile(r'(\d{4}-\d{2}-\d{2})\.(\d{6}|[1-9]\d{6,})\.log(?:\.zst)?', re.ASCII)
+_MAX_LOG_CREATE_RETRIES = 10
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -24,8 +26,6 @@ class LogFile:
 class OpenedLogFile:
     path: Path
     stream: BinaryIO
-    size: int
-    is_new: bool
 
 
 class OutputDir:
@@ -132,43 +132,29 @@ class OutputDir:
 
             compress_file(entry.path)
 
-    def _next_log_target(
-            self,
-            files: list[LogFile],
-            day: date,
-            max_size: int,
-            *,
-            create_new: bool = False,
-        ) -> tuple[Path, int, bool]:  # fmt: skip  # Preserve the project's multiline parameter indentation.
-        daily_files = sorted(entry for entry in files if entry.day == day)
-
-        if daily_files:
-            latest = daily_files[-1]
-
-            # Compressed sequences remain reserved and are never reopened for appending.
-            if not create_new and not latest.is_compressed:
-                size = latest.path.stat().st_size
-
-                if size < max_size:
-                    return latest.path, size, False
-
-            next_index = latest.index + 1
-        else:
-            next_index = 1
-
-        return self._path / f'{day.isoformat()}.{next_index:06d}.log', 0, True
-
-    def open_log_file(self, day: date, max_size: int, *, create_new: bool = False) -> OpenedLogFile:
-        """Open today's active log file for appending or exclusively create the next sequence."""
-
-        if max_size < 1:
-            raise ValueError('max_size must be positive.')
-
+    def open_log_file(self, day: date) -> OpenedLogFile:
+        """Exclusively create the next log sequence for the given day."""
         self.ensure()
-        path, size, is_new = self._next_log_target(self.list_log_files(), day, max_size, create_new=create_new)
+        retries_left = _MAX_LOG_CREATE_RETRIES
 
-        # Exclusive creation refuses occupied names that discovery did not recognize,
-        # including symlinks that would redirect writes outside the log directory.
-        # Unbuffered output makes each received chunk visible immediately.
-        stream = path.open('xb' if is_new else 'ab', buffering=0)
-        return OpenedLogFile(path, stream, size, is_new)
+        while True:
+            next_index = max((entry.index for entry in self.list_log_files() if entry.day == day), default=0) + 1
+            path = self._path / f'{day.isoformat()}.{next_index:06d}.log'
+
+            try:
+                return OpenedLogFile(path, path.open('xb', buffering=0))
+            except FileExistsError:
+                if retries_left == 0:
+                    raise
+
+                # A competing writer may have claimed this sequence since the directory scan.
+                # Keep rejecting non-log occupants and retry if the competing file has already gone.
+                try:
+                    mode = path.lstat().st_mode
+                except FileNotFoundError:
+                    pass
+                else:
+                    if not S_ISREG(mode):
+                        raise
+
+                retries_left -= 1

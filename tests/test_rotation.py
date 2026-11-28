@@ -60,7 +60,9 @@ def test_max_files_one_keeps_only_current_file(tmp_path: Path) -> None:
     assert len(list(tmp_path.iterdir())) == 1
 
 
-def test_midnight_rotates_before_next_input(tmp_path: Path) -> None:
+def test_midnight_opens_next_sequence_for_new_day(tmp_path: Path) -> None:
+    existing = tmp_path / '2026-11-28.000001.log'
+    existing.write_bytes(b'previous\n')
     days = iter([DAY, date(2026, 11, 28)])
     chunks = iter([b'before midnight\n', b'after midnight\n', b''])
     copy_stream(
@@ -68,21 +70,23 @@ def test_midnight_rotates_before_next_input(tmp_path: Path) -> None:
         [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024, lambda: next(days))],
     )
     assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'before midnight\n'
-    assert (tmp_path / '2026-11-28.000001.log').read_bytes() == b'after midnight\n'
+    assert existing.read_bytes() == b'previous\n'
+    assert (tmp_path / '2026-11-28.000002.log').read_bytes() == b'after midnight\n'
 
 
-def test_restart_appends_to_latest_current_day_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize('previous_data', [b'', b'ab\n', b'ab'])
+def test_restart_opens_next_current_day_sequence(tmp_path: Path, previous_data: bytes) -> None:
     older = tmp_path / '2026-11-27.000001.log'
     older.write_bytes(b'older')
-    current = tmp_path / '2026-11-27.000002.log'
-    current.write_bytes(b'ab\n')
+    previous = tmp_path / '2026-11-27.000002.log'
+    previous.write_bytes(previous_data)
     copy_stream(
-        BlockStreamReader(BytesIO(b'cde\nf\n').read1),
-        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 5, lambda: DAY)],
+        BlockStreamReader(BytesIO(b'new\n').read1),
+        [LogFileWriter(OutputDir(tmp_path), 5, lambda: DAY)],
     )
     assert older.read_bytes() == b'older'
-    assert current.read_bytes() == b'ab\ncde\n'
-    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'f\n'
+    assert previous.read_bytes() == previous_data
+    assert (tmp_path / '2026-11-27.000003.log').read_bytes() == b'new\n'
 
 
 def test_restart_on_new_day_creates_new_file(tmp_path: Path) -> None:
@@ -314,17 +318,6 @@ def test_half_line_rule_flushes_unterminated_trailing_line_on_close(tmp_path: Pa
     files = sorted(tmp_path.iterdir())
     assert len(files) == 1
     assert files[0].read_bytes() == b'1234567\nabcd'
-
-
-def test_restart_applies_half_line_rule_against_existing_file(tmp_path: Path) -> None:
-    existing = tmp_path / '2026-11-27.000001.log'
-    existing.write_bytes(b'1234567\n')
-    copy_stream(
-        BlockStreamReader(BytesIO(b'abcd\n').read1),
-        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 10, lambda: DAY)],
-    )
-    assert existing.read_bytes() == b'1234567\n'
-    assert (tmp_path / '2026-11-27.000002.log').read_bytes() == b'abcd\n'
 
 
 def test_stream_without_newline_never_rotates_mid_line(tmp_path: Path) -> None:

@@ -85,11 +85,11 @@ class LogFileWriter:
         self._size = 0
         stream.close()
 
-    def _rotate(self, day: date, *, create_new: bool = False) -> None:
+    def _rotate(self, day: date) -> None:
         self._flush()
         self._close_stream()
         self._prepare_directory()
-        opened = self._output.open_log_file(day, self._max_size, create_new=create_new)
+        opened = self._output.open_log_file(day)
 
         try:
             self._output.prune_log_files(current=opened.path)
@@ -100,18 +100,16 @@ class LogFileWriter:
                 error.add_note(f'Closing {opened.path.name} also failed: {cleanup_error}')
 
             # Retention may fail on Windows when a reader holds an old file open.
-            # Do not leave an empty new sequence behind, or remove an existing log.
-            if opened.is_new:
-                try:
-                    opened.path.unlink(missing_ok=True)
-                except OSError as cleanup_error:
-                    error.add_note(f'Removing empty {opened.path.name} also failed: {cleanup_error}')
+            # Roll back the new sequence because no input has been written to it yet.
+            try:
+                opened.path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                error.add_note(f'Removing empty {opened.path.name} also failed: {cleanup_error}')
 
             raise
 
         self._stream = opened.stream
         self._active_day = day
-        self._size = opened.size
 
     def _enqueue(self, data: bytes | bytearray) -> None:
         self._outbox += data
@@ -157,7 +155,7 @@ class LogFileWriter:
             if self._active_day is None:
                 raise RuntimeError('LogFileWriter stream is not open.')
 
-            self._rotate(self._active_day, create_new=True)
+            self._rotate(self._active_day)
             self._commit_pending()
             self._streaming_line = not ends_line
         elif ends_line:
@@ -166,10 +164,8 @@ class LogFileWriter:
     def _begin_line(self, data: bytes, ends_line: bool) -> None:
         day = self._today()
 
-        if self._stream is None or day != self._active_day:
+        if self._stream is None or day != self._active_day or self._size >= self._max_size:
             self._rotate(day)
-        elif self._size >= self._max_size:
-            self._rotate(day, create_new=True)
 
         if self._size == 0:
             self._enqueue(data)
