@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import date
 from typing import BinaryIO
 
@@ -37,21 +37,16 @@ def _encode(block: StreamBlock) -> tuple[bytes, bool]:
 class LogFileWriter:
     """Peer stream writer persisting typed blocks to daily- and size-rotated files in OutputDir."""
 
-    def __init__(
-            self,
-            output: OutputDir,
-            max_size: int,
-            today: Callable[[], date] = date.today,
-        ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    def __init__(self, output: OutputDir, max_size: int) -> None:
 
         if max_size < 1:
             raise ValueError('max_size must be positive.')
 
         self._output = output
         self._max_size = max_size
-        self._today = today
         self._stream: BinaryIO | None = None
         self._active_day: date | None = None
+        self._last_day = date.today()
         # Bytes in the active file plus bytes queued in _outbox for it; _pending_line is not counted.
         self._size = 0
         self._outbox = bytearray()
@@ -110,6 +105,7 @@ class LogFileWriter:
 
         self._stream = opened.stream
         self._active_day = day
+        self._last_day = day
 
     def _enqueue(self, data: bytes | bytearray) -> None:
         self._outbox += data
@@ -162,7 +158,7 @@ class LogFileWriter:
             self._commit_pending()
 
     def _begin_line(self, data: bytes, ends_line: bool) -> None:
-        day = self._today()
+        day = max(date.today(), self._last_day)
 
         if self._stream is None or day != self._active_day or self._size >= self._max_size:
             self._rotate(day)

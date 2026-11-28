@@ -82,10 +82,14 @@ class BlockStreamReader:
 class TimestampStreamReader:
     """Wrap a StreamReader to inject Timestamp blocks at LF-delimited line starts."""
 
-    def __init__(self, source: StreamReader, now: Callable[[], datetime] = datetime.now) -> None:
+    def __init__(self, source: StreamReader) -> None:
         self._source = source
-        self._now = now
         self._at_line_start = True
+        self._last_moment = datetime.now()
+
+    def _clamp_moment(self, moment: datetime) -> datetime:
+        self._last_moment = max(self._last_moment, moment)
+        return self._last_moment
 
     def read(self) -> list[StreamBlock]:
 
@@ -99,18 +103,20 @@ class TimestampStreamReader:
                             continue
 
                         if self._at_line_start:
-                            blocks.append(Timestamp(self._now()))
+                            blocks.append(Timestamp(self._clamp_moment(datetime.now())))
                             self._at_line_start = False
 
                         blocks.append(block)
                     case Newline():
                         if self._at_line_start:
-                            blocks.append(Timestamp(self._now()))
+                            blocks.append(Timestamp(self._clamp_moment(datetime.now())))
 
                         blocks.append(block)
                         self._at_line_start = True
-                    case Timestamp():
-                        blocks.append(block)
+                    case Timestamp(moment=moment):
+                        clamped = self._clamp_moment(moment)
+                        blocks.append(block if clamped == moment else Timestamp(clamped))
+                        self._at_line_start = False
 
             if blocks:
                 return blocks

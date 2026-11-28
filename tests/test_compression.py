@@ -8,12 +8,23 @@ from typing import BinaryIO
 import pytest
 from typer.testing import CliRunner
 
+import logto_file.writers.file as file_writer
 from logto_file import cli, compression, storage
 from logto_file.storage import OutputDir
 from logto_file.stream import BlockStreamReader, Chunk, Newline, StreamBlock, copy_stream
 from logto_file.writers import LogFileWriter
 
 DAY = date(2026, 11, 27)
+
+
+def _set_today(monkeypatch: pytest.MonkeyPatch, today: Callable[[], date]) -> None:
+
+    class FakeDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return today()
+
+    monkeypatch.setattr(file_writer, 'date', FakeDate)
 
 
 def _write_log(
@@ -79,24 +90,26 @@ def test_existing_zstd_files_are_not_recompressed(tmp_path: Path) -> None:
     assert len(list(tmp_path.iterdir())) == 3
 
 
-def test_restart_does_not_reuse_compressed_sequence(tmp_path: Path) -> None:
+def test_restart_does_not_reuse_compressed_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_today(monkeypatch, lambda: DAY)
     archive = _write_log(tmp_path, 7, b'previous', compressed=True)
     original_archive = archive.read_bytes()
     copy_stream(
         BlockStreamReader(BytesIO(b'new').read1),
-        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024, lambda: DAY)],
+        [LogFileWriter(OutputDir(tmp_path, max_files=1000), 1024)],
     )
     assert archive.read_bytes() == original_archive
     assert not (tmp_path / '2026-11-27.000007.log').exists()
     assert (tmp_path / '2026-11-27.000008.log').read_bytes() == b'new'
 
 
-def test_retention_counts_compressed_files_across_days(tmp_path: Path) -> None:
+def test_retention_counts_compressed_files_across_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_today(monkeypatch, lambda: DAY)
     oldest = _write_log(tmp_path, 1, b'oldest', compressed=True, day=date(2026, 11, 25))
     previous = _write_log(tmp_path, 1, b'previous', day=date(2026, 11, 26))
     copy_stream(
         BlockStreamReader(BytesIO(b'new').read1),
-        [LogFileWriter(OutputDir(tmp_path, max_files=2), 1024, lambda: DAY)],
+        [LogFileWriter(OutputDir(tmp_path, max_files=2), 1024)],
     )
     assert not oldest.exists()
     assert previous.read_bytes() == b'previous'
@@ -150,15 +163,9 @@ def test_cli_compresses_only_after_streaming_stops(
     output = tmp_path / 'logs'
     real_compress_file = compression.compress_file
 
-    class FixedDayWriter(LogFileWriter):
-        def __init__(
-                self,
-                output_dir: OutputDir,
-                max_size: int,
-                today: Callable[[], date] = lambda: DAY,
-            ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
-            super().__init__(output_dir, max_size, today)
+    _set_today(monkeypatch, lambda: DAY)
 
+    class FixedDayWriter(LogFileWriter):
         def close(self, *, flush: bool = True) -> None:
             nonlocal streaming
             streaming = False
@@ -323,14 +330,18 @@ def test_duplicate_log_is_removed_even_within_compress_after_window(tmp_path: Pa
     assert sorted(tmp_path.iterdir()) == [oldest, archive]
 
 
-def test_copy_stream_removes_duplicate_log_before_retention_pruning(tmp_path: Path) -> None:
+def test_copy_stream_removes_duplicate_log_before_retention_pruning(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    _set_today(monkeypatch, lambda: DAY)
     oldest = _write_log(tmp_path, 1, b'oldest')
     duplicate = _write_log(tmp_path, 2, b'duplicate')
     archive = _write_log(tmp_path, 2, b'archive', compressed=True)
     newest = _write_log(tmp_path, 3, b'newest')
     copy_stream(
         BlockStreamReader(BytesIO().read1),
-        [LogFileWriter(OutputDir(tmp_path, max_files=3), 1024, lambda: DAY)],
+        [LogFileWriter(OutputDir(tmp_path, max_files=3), 1024)],
     )
     assert not duplicate.exists()
     assert oldest.read_bytes() == b'oldest'

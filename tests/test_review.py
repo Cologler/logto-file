@@ -1,6 +1,6 @@
 import subprocess
 import sys
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from datetime import date
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
@@ -9,12 +9,23 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+import logto_file.writers.file as file_writer
 from logto_file import cli
 from logto_file.storage import OpenedLogFile, OutputDir
 from logto_file.stream import BlockStreamReader, StreamBlock, copy_stream
 from logto_file.writers import LogFileWriter
 
 DAY = date(2026, 11, 27)
+
+
+def _set_today(monkeypatch: pytest.MonkeyPatch, today: Callable[[], date]) -> None:
+
+    class FakeDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return today()
+
+    monkeypatch.setattr(file_writer, 'date', FakeDate)
 
 
 class FailingWriter(BytesIO):
@@ -139,18 +150,20 @@ def test_overflowing_size_reports_a_usage_error(tmp_path: Path, size: str) -> No
     assert not output.exists()
 
 
-def test_noncanonical_sequence_names_are_not_deleted(tmp_path: Path) -> None:
+def test_noncanonical_sequence_names_are_not_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_today(monkeypatch, lambda: DAY)
     unrelated = tmp_path / '2026-11-27.00000\u0661.log'
     unrelated.write_bytes(b'keep this file')
     copy_stream(
         BlockStreamReader(BytesIO(b'new').read1),
-        [LogFileWriter(OutputDir(tmp_path, max_files=1), 1024, lambda: DAY)],
+        [LogFileWriter(OutputDir(tmp_path, max_files=1), 1024)],
     )
     assert unrelated.read_bytes() == b'keep this file'
     assert (tmp_path / '2026-11-27.000001.log').read_bytes() == b'new'
 
 
-def test_log_symlink_cannot_modify_a_file_outside_output(tmp_path: Path) -> None:
+def test_log_symlink_cannot_modify_a_file_outside_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_today(monkeypatch, lambda: DAY)
     outside = tmp_path / 'outside.txt'
     outside.write_bytes(b'protected')
     output = tmp_path / 'logs'
@@ -165,7 +178,7 @@ def test_log_symlink_cannot_modify_a_file_outside_output(tmp_path: Path) -> None
     with pytest.raises(FileExistsError):
         copy_stream(
             BlockStreamReader(BytesIO(b'new').read1),
-            [LogFileWriter(OutputDir(output, max_files=1), 1024, lambda: DAY)],
+            [LogFileWriter(OutputDir(output, max_files=1), 1024)],
         )
 
     assert outside.read_bytes() == b'protected'
@@ -197,14 +210,15 @@ def test_broken_stdout_preserves_logs_and_exits_without_shutdown_traceback(tmp_p
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows denies deleting an open file.')
-def test_retention_failure_does_not_leave_a_new_empty_file(tmp_path: Path) -> None:
+def test_retention_failure_does_not_leave_a_new_empty_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_today(monkeypatch, lambda: DAY)
     original = tmp_path / '2026-11-27.000001.log'
     original.write_bytes(b'old')
 
     with original.open('rb'), pytest.raises(PermissionError):
         copy_stream(
             BlockStreamReader(BytesIO(b'new').read1),
-            [LogFileWriter(OutputDir(tmp_path, max_files=1), 3, lambda: DAY)],
+            [LogFileWriter(OutputDir(tmp_path, max_files=1), 3)],
         )
 
     assert sorted(tmp_path.iterdir()) == [original]

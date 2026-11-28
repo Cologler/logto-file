@@ -1,7 +1,7 @@
 import sys
-from collections.abc import Buffer, Sequence
+from collections.abc import Buffer, Callable, Sequence
 from compression import zstd
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
@@ -10,6 +10,8 @@ import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
+import logto_file.stream as stream_module
+import logto_file.writers.file as file_writer_module
 from logto_file import cli
 from logto_file.storage import OutputDir
 from logto_file.stream import (
@@ -26,6 +28,26 @@ from logto_file.writers import LogFileWriter, StdoutWriter
 from logto_file.writers.stdout import TIMESTAMP_STYLE
 
 DAY = date(2026, 11, 27)
+
+
+def _set_today(monkeypatch: pytest.MonkeyPatch, today: Callable[[], date]) -> None:
+
+    class FakeDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return today()
+
+    monkeypatch.setattr(file_writer_module, 'date', FakeDate)
+
+
+def _set_now(monkeypatch: pytest.MonkeyPatch, now: Callable[[], datetime]) -> None:
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now()
+
+    monkeypatch.setattr(stream_module, 'datetime', FakeDatetime)
 
 
 class FailingWriter(BytesIO):
@@ -66,7 +88,9 @@ def test_block_stream_reader_emits_chunks_and_newlines() -> None:
     assert reader.read() == []
 
 
-def test_timestamp_stream_reader_emits_typed_timestamps_and_preserves_bare_cr_binary_and_markup() -> None:
+def test_timestamp_stream_reader_emits_typed_timestamps_and_preserves_bare_cr_binary_and_markup(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     chunks = iter(
         [
             b'first\rprogress\r\n\n\x00\xff[bold red]tag[/bold red]',
@@ -76,8 +100,9 @@ def test_timestamp_stream_reader_emits_typed_timestamps_and_preserves_bare_cr_bi
     t1 = datetime(2026, 11, 28, 15, 0, 0, 1000)
     t2 = datetime(2026, 11, 28, 15, 0, 0, 2000)
     t3 = datetime(2026, 11, 28, 15, 0, 0, 3000)
-    times = iter([t1, t2, t3])
-    reader = TimestampStreamReader(BlockStreamReader(lambda _: next(chunks)), now=lambda: next(times))
+    times = iter([t1, t1, t2, t3])
+    _set_now(monkeypatch, lambda: next(times))
+    reader = TimestampStreamReader(BlockStreamReader(lambda _: next(chunks)))
 
     assert reader.read() == [
         Timestamp(t1),
@@ -91,13 +116,16 @@ def test_timestamp_stream_reader_emits_typed_timestamps_and_preserves_bare_cr_bi
     assert reader.read() == []
 
 
-def test_timestamp_stream_reader_handles_partial_reads_without_duplicate_or_trailing_timestamps() -> None:
+def test_timestamp_stream_reader_handles_partial_reads_without_duplicate_or_trailing_timestamps(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     chunks = iter([b'hel', b'lo\nwo', b'rld\n', b'tail', b''])
     t1 = datetime(2026, 11, 28, 15, 0, 1, 10000)
     t2 = datetime(2026, 11, 28, 15, 0, 1, 20000)
     t3 = datetime(2026, 11, 28, 15, 0, 1, 30000)
-    times = iter([t1, t2, t3])
-    reader = TimestampStreamReader(BlockStreamReader(lambda _: next(chunks)), now=lambda: next(times))
+    times = iter([t1, t1, t2, t3])
+    _set_now(monkeypatch, lambda: next(times))
+    reader = TimestampStreamReader(BlockStreamReader(lambda _: next(chunks)))
 
     assert reader.read() == [Timestamp(t1), Chunk(b'hel')]
     assert reader.read() == [Chunk(b'lo'), Newline(), Timestamp(t2), Chunk(b'wo')]
@@ -106,7 +134,7 @@ def test_timestamp_stream_reader_handles_partial_reads_without_duplicate_or_trai
     assert reader.read() == []
 
 
-def test_timestamp_stream_reader_empty_input_does_not_call_clock() -> None:
+def test_timestamp_stream_reader_empty_input_anchors_initial_clock_only(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 
     def now() -> datetime:
@@ -114,12 +142,16 @@ def test_timestamp_stream_reader_empty_input_does_not_call_clock() -> None:
         calls += 1
         return datetime(2026, 11, 28, 15, 0, 0)
 
-    reader = TimestampStreamReader(BlockStreamReader(lambda _: b''), now=now)
+    _set_now(monkeypatch, now)
+    reader = TimestampStreamReader(BlockStreamReader(lambda _: b''))
+    assert calls == 1
     assert reader.read() == []
-    assert calls == 0
+    assert calls == 1
 
 
-def test_timestamp_stream_reader_skips_empty_chunks_without_stopping_or_emitting_timestamps() -> None:
+def test_timestamp_stream_reader_skips_empty_chunks_without_stopping_or_emitting_timestamps(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     batches: list[list[StreamBlock]] = [
         [Chunk(b'')],
         [Chunk(b'hello'), Newline()],
@@ -131,7 +163,8 @@ def test_timestamp_stream_reader_skips_empty_chunks_without_stopping_or_emitting
         def read(self) -> list[StreamBlock]:
             return batches.pop(0)
 
-    reader = TimestampStreamReader(CustomReader(), now=lambda: t1)
+    _set_now(monkeypatch, lambda: t1)
+    reader = TimestampStreamReader(CustomReader())
     assert reader.read() == [Timestamp(t1), Chunk(b'hello'), Newline()]
     assert reader.read() == []
 
@@ -235,16 +268,22 @@ def test_stdout_writer_does_not_create_console_without_timestamps(monkeypatch: p
     assert raw.getvalue() == b'plain\nbytes'
 
 
-def test_copy_stream_persists_all_lines_in_batch_before_stdout_failure(tmp_path: Path) -> None:
+def test_copy_stream_persists_all_lines_in_batch_before_stdout_failure(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    _set_today(monkeypatch, lambda: DAY)
     raw_input = b'line1\nline2\n'
     times = iter(
         [
             datetime(2026, 11, 28, 15, 0, 0, 1000),
+            datetime(2026, 11, 28, 15, 0, 0, 1000),
             datetime(2026, 11, 28, 15, 0, 0, 2000),
         ]
     )
-    reader = TimestampStreamReader(BlockStreamReader(BytesIO(raw_input).read1), now=lambda: next(times))
-    file_writer = LogFileWriter(OutputDir(tmp_path, max_files=10), 1024, lambda: DAY)
+    _set_now(monkeypatch, lambda: next(times))
+    reader = TimestampStreamReader(BlockStreamReader(BytesIO(raw_input).read1))
+    file_writer = LogFileWriter(OutputDir(tmp_path, max_files=10), 1024)
     stdout_writer = StdoutWriter(stdout=TextIOWrapper(FailingWriter()))
 
     with pytest.raises(OSError, match='echo failed'):
@@ -318,11 +357,11 @@ def test_copy_stream_raises_first_close_error_and_attaches_later_close_notes() -
 
 def test_log_file_writer_init_has_no_filesystem_side_effects(tmp_path: Path) -> None:
     missing = tmp_path / 'missing'
-    LogFileWriter(OutputDir(missing, max_files=1), 1024, lambda: DAY)
+    LogFileWriter(OutputDir(missing, max_files=1), 1024)
     assert not missing.exists()
 
     with pytest.raises(ValueError, match='must be positive'):
-        LogFileWriter(OutputDir(missing, max_files=1), 0, lambda: DAY)
+        LogFileWriter(OutputDir(missing, max_files=1), 0)
 
     assert not missing.exists()
 
@@ -337,7 +376,7 @@ def test_log_file_writer_init_has_no_filesystem_side_effects(tmp_path: Path) -> 
     with zstd.open(archive, 'wb') as stream:
         stream.write(b'archive')
 
-    writer = LogFileWriter(OutputDir(existing, max_files=1), 1024, lambda: DAY)
+    writer = LogFileWriter(OutputDir(existing, max_files=1), 1024)
     assert sorted(existing.iterdir()) == [oldest, duplicate, archive]
 
     writer.close()
@@ -487,19 +526,72 @@ def test_cli_timestamp_works_with_rotation_and_exit_compression(tmp_path: Path) 
     assert len(combined.splitlines()) == 3
 
 
-def test_timestamp_prefix_and_line_body_are_not_split_across_files(tmp_path: Path) -> None:
+def test_timestamp_prefix_and_line_body_are_not_split_across_files(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
+    _set_today(monkeypatch, lambda: DAY)
     moments = iter(
         [
+            datetime(2026, 11, 27, 8, 0, 0, 1_000),
             datetime(2026, 11, 27, 8, 0, 0, 1_000),
             datetime(2026, 11, 27, 8, 0, 0, 2_000),
             datetime(2026, 11, 27, 8, 0, 0, 3_000),
         ]
     )
-    reader = TimestampStreamReader(BlockStreamReader(BytesIO(b'first\nsecond\nthird\n').read1), lambda: next(moments))
-    copy_stream(reader, [LogFileWriter(OutputDir(tmp_path), 10, lambda: DAY)])
+    _set_now(monkeypatch, lambda: next(moments))
+    reader = TimestampStreamReader(BlockStreamReader(BytesIO(b'first\nsecond\nthird\n').read1))
+    copy_stream(reader, [LogFileWriter(OutputDir(tmp_path), 10)])
     files = sorted(tmp_path.iterdir())
     assert [path.read_bytes() for path in files] == [
         b'[08:00:00.001] first\n',
         b'[08:00:00.002] second\n',
         b'[08:00:00.003] third\n',
     ]
+
+
+def test_timestamp_stream_reader_never_moves_backward(monkeypatch: pytest.MonkeyPatch) -> None:
+    t0 = datetime(2026, 11, 28, 15, 0, 2, 0)
+    t1 = datetime(2026, 11, 28, 15, 0, 1, 0)
+    t2 = datetime(2026, 11, 28, 15, 0, 0, 0)
+    t3 = datetime(2026, 11, 28, 15, 0, 3, 0)
+    times = iter([t0, t1, t2, t3])
+    _set_now(monkeypatch, lambda: next(times))
+    reader = TimestampStreamReader(BlockStreamReader(BytesIO(b'one\ntwo\nthree\n').read1))
+
+    assert reader.read() == [
+        Timestamp(t0),
+        Chunk(b'one'),
+        Newline(),
+        Timestamp(t0),
+        Chunk(b'two'),
+        Newline(),
+        Timestamp(t3),
+        Chunk(b'three'),
+        Newline(),
+    ]
+    assert reader.read() == []
+
+
+def test_timestamp_stream_reader_clamps_backward_passthrough_timestamps(monkeypatch: pytest.MonkeyPatch) -> None:
+    t0 = datetime(2026, 11, 28, 15, 0, 0, 0)
+    t1 = datetime(2026, 11, 28, 15, 0, 1, 0)
+    t2 = datetime(2026, 11, 28, 15, 0, 2, 0)
+    t3 = datetime(2026, 11, 28, 15, 0, 3, 0)
+    batches: list[list[StreamBlock]] = [
+        [Timestamp(t2), Chunk(b'one'), Newline()],
+        [Timestamp(t1), Chunk(b'two'), Newline()],
+        [Timestamp(t3), Chunk(b'three'), Newline()],
+        [],
+    ]
+
+    class UpstreamReader:
+        def read(self) -> list[StreamBlock]:
+            return batches.pop(0)
+
+    _set_now(monkeypatch, lambda: t0)
+    reader = TimestampStreamReader(UpstreamReader())
+    assert reader.read() == [Timestamp(t2), Chunk(b'one'), Newline()]
+    assert reader.read() == [Timestamp(t2), Chunk(b'two'), Newline()]
+    assert reader.read() == [Timestamp(t3), Chunk(b'three'), Newline()]
+    assert reader.read() == []
