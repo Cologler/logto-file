@@ -59,7 +59,7 @@ your-command | uv run logto-file logs --echo
 your-command | uv run logto-file logs --compress-after 10 --max-files 1000
 
 # Disable Zstandard compression on exit
-your-command | uv run logto-file logs --no-compress
+your-command | uv run logto-file logs --compress-after 0
 ```
 
 > **PowerShell 7.4+ note:** Direct native-to-native pipes (`your-command | logto-file ...`) buffer output until the upstream process exits. For live streaming from long-running native commands, see [PowerShell 7.4+ Native Pipe Buffering](#powershell-74-native-pipe-buffering).
@@ -72,8 +72,7 @@ your-command | uv run logto-file logs --no-compress
 | `--max-size SIZE` | `10MiB` | Rotate at this byte limit. Accepts `humanfriendly` sizes: plain byte counts (`1000`), decimal units using powers of 1000 (`10MB` = 10,000,000 bytes, `1.5GB`), or binary units using powers of 1024 (`10MiB` = 10,485,760 bytes, `1KiB` = 1,024 bytes). Must be at least 1 byte. |
 | `--max-files INT` | `1000` | Maximum managed log files retained, including the active file and `.log.zst` archives. Must be at least 1. |
 | `--echo` | `off` | Also write each received chunk to stdout (flushed immediately) after writing it to disk. |
-| `--compress-after INT` | `10` | Keep the newest `N` managed logs uncompressed and compress older `.log` files to `.log.zst` after streaming stops. Must be at least 1. |
-| `--no-compress` | `off` | Disable exit compression completely, including on `Ctrl+C` or when `--compress-after` is supplied. |
+| `--compress-after INT` | `10` | Keep the newest `N` managed logs uncompressed and compress older `.log` files to `.log.zst` after streaming stops. Use `0` to disable exit compression; must be at least 0. |
 
 ## Behavior
 
@@ -100,7 +99,7 @@ your-command | uv run logto-file logs --no-compress
 - Compression uses Python 3.14's built-in `compression.zstd` module and never runs while stdin is actively streaming. It runs only after streaming finishes and the active log file is closed (on EOF, `Ctrl+C`, or a stream error). Forced process termination bypasses exit compression.
 - `logto-file` keeps the newest `--compress-after` managed files (counting both `.log` and `.log.zst`) uncompressed and compresses older `.log` files into individual `.log.zst` files from oldest to newest (stopping on error). If `--compress-after` is greater than or equal to `--max-files`, no files qualify for compression.
 - Each archive is published atomically: compressed data is written to a temporary file outside the managed log namespace, renamed to `.log.zst` once complete, and only then is the original `.log` removed. Existing `.log.zst` archives are never overwritten or recompressed; if a `.log` and its `.log.zst` archive coexist from an interrupted compression, the existing `.log.zst` archive is preserved and the redundant `.log` is removed before retention and compression counting. If compression fails before publishing, the original `.log` is kept intact and the temporary file is cleaned up.
-- `--no-compress` skips exit compression while keeping rotation, retention (including existing `.log.zst` files), and `--echo` active.
+- `--compress-after 0` skips exit compression while keeping rotation, retention (including existing `.log.zst` files), and `--echo` active.
 
 ## Exit Codes
 

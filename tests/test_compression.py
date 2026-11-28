@@ -129,12 +129,12 @@ def test_existing_destination_is_not_overwritten(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('failure', [None, KeyboardInterrupt, OSError])
-@pytest.mark.parametrize('no_compress', [False, True])
+@pytest.mark.parametrize('compress_after', [1, 0])
 def test_cli_compresses_only_after_streaming_stops(
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         failure: type[BaseException] | None,
-        no_compress: bool,
+        compress_after: int,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     stopped = False
     compressed = False
@@ -171,16 +171,12 @@ def test_cli_compresses_only_after_streaming_stops(
     monkeypatch.setattr(cli, 'copy_stream', stream)
     monkeypatch.setattr(cli, 'compress_old_logs', compress)
     output = tmp_path / 'logs'
-    arguments = [str(output), '--compress-after', '1']
-
-    if no_compress:
-        arguments.append('--no-compress')
-
+    arguments = [str(output), '--compress-after', str(compress_after)]
     result = CliRunner().invoke(cli.app, arguments, input=b'input')
     expected_exit = 0 if failure is None else 130 if failure is KeyboardInterrupt else 1
     assert result.exit_code == expected_exit, result.output
-    assert compressed is not no_compress
-    filename = '2026-11-27.000001.log' if no_compress else '2026-11-27.000001.log.zst'
+    assert compressed is (compress_after > 0)
+    filename = '2026-11-27.000001.log' if compress_after == 0 else '2026-11-27.000001.log.zst'
     assert _read_log(output / filename) == b'input'
 
 
@@ -217,9 +213,9 @@ def test_cli_echo_preserves_all_bytes_with_compression_and_retention(tmp_path: P
     assert b''.join(_read_log(path) for path in files) == data[3:]
 
 
-def test_cli_rejects_zero_compression_threshold(tmp_path: Path) -> None:
+def test_cli_rejects_negative_compression_threshold(tmp_path: Path) -> None:
     output = tmp_path / 'logs'
-    result = CliRunner().invoke(cli.app, [str(output), '--compress-after', '0'], input=b'data')
+    result = CliRunner().invoke(cli.app, [str(output), '--compress-after', '-1'], input=b'data')
     assert result.exit_code == 2
     assert not output.exists()
 
@@ -227,18 +223,26 @@ def test_cli_rejects_zero_compression_threshold(tmp_path: Path) -> None:
 def test_invalid_threshold_does_not_change_files(tmp_path: Path) -> None:
     original = _write_log(tmp_path, 1, b'original')
 
-    with pytest.raises(ValueError, match='must be positive'):
-        compression.compress_old_logs(tmp_path, 0)
+    with pytest.raises(ValueError, match='must be non-negative'):
+        compression.compress_old_logs(tmp_path, -1)
 
     assert list(tmp_path.iterdir()) == [original]
 
 
-def test_no_compress_overrides_threshold_and_preserves_echo_and_retention(tmp_path: Path) -> None:
+def test_zero_threshold_skips_compression(tmp_path: Path) -> None:
+    first = _write_log(tmp_path, 1, b'first')
+    second = _write_log(tmp_path, 2, b'second')
+    compression.compress_old_logs(tmp_path, 0)
+    assert sorted(tmp_path.iterdir()) == [first, second]
+    assert not list(tmp_path.glob('*.zst'))
+
+
+def test_zero_compress_after_disables_compression_and_preserves_echo_and_retention(tmp_path: Path) -> None:
     output = tmp_path / 'logs'
     data = b'\x00\xffabcdefghij'
     result = CliRunner().invoke(
         cli.app,
-        [str(output), '--max-size', '3B', '--max-files', '3', '--compress-after', '1', '--no-compress', '--echo'],
+        [str(output), '--max-size', '3B', '--max-files', '3', '--compress-after', '0', '--echo'],
         input=data,
     )
     assert result.exit_code == 0, result.output

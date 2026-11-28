@@ -46,8 +46,11 @@ def _compress_file(source: Path) -> None:
 def compress_old_logs(directory: Path, compress_after: int) -> None:
     """Compress older retained logs only after streaming has finished."""
 
-    if compress_after < 1:
-        raise ValueError('compress_after must be positive.')
+    if compress_after < 0:
+        raise ValueError('compress_after must be non-negative.')
+
+    if compress_after == 0:
+        return
 
     files = sorted(_cleanup_compressed_duplicates(_log_files(directory)))
 

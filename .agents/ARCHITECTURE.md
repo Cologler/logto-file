@@ -11,12 +11,12 @@
   - `compression.py`: Deferred Zstandard exit compression (`compress_old_logs`, `_compress_file`) using stdlib `compression.zstd`.
 - **Tests (`tests/`)**:
   - `test_rotation.py`: Binary passthrough, size/midnight rotation, restart appending, retention across days, CLI size parsing, and `--echo` behavior.
-  - `test_compression.py`: `--compress-after` thresholds, `.log.zst` preservation, restart sequence reservation, atomic temp-file cleanup on failure, and `--no-compress` / exit-lifecycle hooks.
+  - `test_compression.py`: `--compress-after` thresholds (`0` to disable), `.log.zst` preservation, restart sequence reservation, atomic temp-file cleanup on failure, and exit-lifecycle hooks.
   - `test_review.py`: Edge cases and regression tests—persist-before-echo on stdout failure, partial stdout writes, primary-exception preservation when shutdown compression fails, overflowing sizes, non-ASCII sequence names, symlink rejection, broken stdout shutdown suppression, and Windows open-handle retention rollback.
 
 ## Execution Flow
 
-1. **CLI parsing (`cli.py`)**: Typer validates `output` (`file_okay=False`), `max_size` (`_parse_size`, `>= 1`), `max_files` (`>= 1`), and `compress_after` (`>= 1`) before creating `output`.
+1. **CLI parsing (`cli.py`)**: Typer validates `output` (`file_okay=False`), `max_size` (`_parse_size`, `>= 1`), `max_files` (`>= 1`), and `compress_after` (`>= 0`) before creating `output`.
 2. **Streaming (`rotation.py:copy_stream`)**:
    - Creates `output` if missing and runs initial `_prune` on existing managed files.
    - Loops reading available bytes via `stdin.read1(CHUNK_SIZE)` (falling back to `stdin.read`).
@@ -25,7 +25,7 @@
    - Calls `on_chunk(chunk)` (`_echo_chunk`) only after the entire chunk is persisted to disk.
 3. **Shutdown (`cli.py:main` `finally` block)**:
    - `copy_stream` closes any open log stream in its own `finally`.
-   - Unless `--no-compress` is set (and if `output.is_dir()`), `compress_old_logs(output, compress_after)` runs after streaming stops.
+   - If `compress_after > 0` and `output.is_dir()`, `compress_old_logs(output, compress_after)` runs after streaming stops.
 
 ## Invariants & Boundaries
 

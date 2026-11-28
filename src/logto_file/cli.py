@@ -78,9 +78,11 @@ def main(
         echo: Annotated[bool, typer.Option('--echo', help='Also copy input bytes to stdout.')] = False,
         compress_after: Annotated[
             int,
-            typer.Option(min=1, help='Keep this many newest logs uncompressed; compress older logs on exit.'),
+            typer.Option(
+                min=0,
+                help='Keep this many newest logs uncompressed; compress older logs on exit. Use 0 to disable compression.',
+            ),
         ] = 10,
-        no_compress: Annotated[bool, typer.Option('--no-compress', help='Skip compression on exit.')] = False,
     ) -> None:  # fmt: skip  # Preserve the project's multiline parameter indentation.
     """Write stdin to dated logs in OUTPUT, rotating daily or at the size limit."""
 
@@ -100,7 +102,7 @@ def main(
         finally:
             try:
                 # copy_stream has closed its file; no compression runs during copying.
-                if not no_compress and output.is_dir():
+                if compress_after > 0 and output.is_dir():
                     compress_old_logs(output, compress_after)
 
             except OSError as error:
