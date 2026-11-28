@@ -12,7 +12,19 @@ A CLI that copies piped stdin to daily- and size-rotated log files without alter
 
 Requires **Python 3.14+** (uses the standard library `compression.zstd` module) and [uv](https://docs.astral.sh/uv/).
 
-Run directly from a clone of this repository:
+Install `logto-file` directly from GitHub as a user-wide CLI tool with uv:
+
+```powershell
+uv tool install git+https://github.com/Cologler/logto-file
+```
+
+Or install from a local clone:
+
+```powershell
+uv tool install .
+```
+
+To run directly from a clone of this repository without installing globally:
 
 ```powershell
 uv sync
@@ -23,12 +35,6 @@ Or run the module directly inside the environment:
 
 ```powershell
 your-command | python -m logto_file logs
-```
-
-To install `logto-file` as a user-wide CLI tool with uv:
-
-```powershell
-uv tool install .
 ```
 
 ## Usage
